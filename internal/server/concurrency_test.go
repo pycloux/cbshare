@@ -101,7 +101,7 @@ func newAdminHarnessWith(t *testing.T, modify func(*config.Config)) (*harness, s
 // Whatever the number of requests, at most maxConcurrentHashes admin
 // password checks run at the same time.
 func TestAdminPasswordChecksAreLimited(t *testing.T) {
-	h, _ := newAdminHarnessWith(t, func(c *config.Config) { c.MaxFailedAttempts = 100 })
+	h, _ := newAdminHarnessWith(t, func(c *config.Config) { c.MaxFailedAttempts, c.MaxServerFailures = 100, 100 })
 	var inFlight, peak atomic.Int32
 	h.srv.verifyPassword = func(password, hash string) bool {
 		n := inFlight.Add(1)
@@ -128,7 +128,7 @@ func TestAdminPasswordChecksAreLimited(t *testing.T) {
 // When no check slot frees up in time, the request is answered "busy"
 // and is not counted as a failed attempt.
 func TestAdminPasswordCheckBusy(t *testing.T) {
-	h, _ := newAdminHarnessWith(t, func(c *config.Config) { c.MaxFailedAttempts = 100 })
+	h, _ := newAdminHarnessWith(t, func(c *config.Config) { c.MaxFailedAttempts, c.MaxServerFailures = 100, 100 })
 	h.srv.hashWait = 20 * time.Millisecond
 	h.srv.verifyPassword = func(password, hash string) bool {
 		time.Sleep(300 * time.Millisecond)

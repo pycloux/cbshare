@@ -48,7 +48,7 @@ Everyone's authenticator entry keeps working after a restart.
 - **Edit or delete**: available on your own messages.
 - **Sign out**: closing the browser also signs you out; sessions end after 30 minutes without activity.
 
-Failed sign-in attempts are announced in the chat with the source IP address, and an address is locked out for 5 minutes after 5 failures.
+Failed sign-in attempts are announced in the chat with the source IP address, and an address is locked out for 5 minutes after 5 failures. After 10 failures from all addresses together, sign-ins are paused for everyone: one more failed attempt is allowed per minute.
 
 ### Admin
 
@@ -64,20 +64,22 @@ Every setting has a default and can be changed with a flag or a YAML file (`--co
 
 | Flag | YAML key | Default | Meaning |
 | --- | --- | --- | --- |
-| `--password` | | | Admin password; first start only, creates the database |
+| `--password` | | | Admin password, at least 12 characters; first start only, creates the database |
 | `--key` | | | Database key printed at first start; used to restart |
 | `--config` | | | YAML configuration file |
 | `--port` | `port` | `8443` | HTTPS port |
 | `--bind` | `bind` | primary LAN IP | Address to listen on; `0.0.0.0` for all interfaces |
 | `--db` | `database` | `cbshare.db` | Encrypted database file |
 | `--tls-cert`, `--tls-key` | `tls_cert`, `tls_key` | self-signed | Your own certificate and key (PEM) |
-| `--max-messages` | `max_messages` | `20` | Messages kept, system messages included |
+| `--max-messages` | `max_messages` | `20` | Text and file messages kept |
+| `--max-system-messages` | `max_system_messages` | `20` | System messages kept, such as failed sign-in alerts |
 | `--max-file-size` | `max_file_size_mb` | `20` | Maximum file size in MB |
 | `--max-users` | `max_users` | `10` | User accounts, the admin included (1 to 100) |
 | `--mode` | `mode` | `sse` | `sse` for live updates, `polling` if your network blocks them |
 | `--poll-interval` | `poll_interval` | `3s` | Refresh interval in polling mode |
 | `--max-attempts` | `max_failed_attempts` | `5` | Failed attempts before an IP is locked out |
 | `--lockout` | `lockout_duration` | `5m` | Lockout duration |
+| `--max-server-failures` | `max_server_failures` | `10` | Failed attempts from all IPs together before only one more is allowed per minute |
 | `--session-timeout` | `session_timeout` | `30m` | Sign-out after inactivity |
 | `--pin-length` | `pin_length` | `6` | Length of the setup PIN |
 
@@ -214,7 +216,7 @@ sequenceDiagram
 
 - **One secret per user** ([internal/auth/totp.go](internal/auth/totp.go), [internal/server/users.go](internal/server/users.go)): a valid code proves who someone is, and the account name is shown next to their messages. `handleLogin` checks the code against the named user's secret only; an unknown name is checked against a dummy secret, so every failure looks the same. A `ReplayGuard` refuses a code of a time step the user already signed in with. A new QR code waits 24 hours for its first sign-in (`firstSignInWindow`), then expires (`expireEnrolments`, also run by the janitor).
 - **Sessions** ([internal/auth/sessions.go](internal/auth/sessions.go)) live only in memory. Each has a random token (in an HttpOnly cookie), a CSRF token, the user's id and name, whether it is the admin account, an admin-rights flag, and a `Done` channel closed when it ends. `EndUser` ends all of one user's sessions when their access changes. Requests marked `touch` reset the 30-minute inactivity timer; background requests (polling, event stream) don't.
-- **Lockout** ([internal/auth/limiter.go](internal/auth/limiter.go)) counts failures per IP for the PIN, the code and the admin password. Each check first reserves an attempt (`beginAttempt` in [server/auth.go](internal/server/auth.go)), which counts against the limit until it is settled as a failure (`authFailed`, which also posts a system message with the IP), a success, or cancelled; so parallel requests cannot get more guesses checked than allowed. Admin password checks (Argon2id) also wait for one of two slots (`acquireHashSlot` in [server/admin.go](internal/server/admin.go)), which bounds CPU and memory use.
+- **Lockout** ([internal/auth/limiter.go](internal/auth/limiter.go)) counts failures per IP, and for the server as a whole, for the PIN, the code and the admin password. A success clears only the failures its IP made on the same account or credential. Each check first reads the request, then reserves an attempt (`beginAttempt` in [server/auth.go](internal/server/auth.go)), which counts against both limits until it is settled as a failure (`authFailed`, which also posts a system message with the IP), a success, or cancelled; so parallel requests cannot get more guesses checked than allowed. Admin password checks (Argon2id) also wait for one of two slots (`acquireHashSlot` in [server/admin.go](internal/server/admin.go)), which bounds CPU and memory use.
 - **Admin** ([internal/server/admin.go](internal/server/admin.go)) is a flag on a session of the admin account, set after checking the password hash; other accounts are refused before the password is checked. **Rotation** replaces the admin's own secret in two steps (show, then confirm) and ends only the admin's sessions.
 
 ### Data model
@@ -228,7 +230,7 @@ All in the encrypted database ([internal/store](internal/store)):
 | `messages` | `id`, `kind` (`text`, `file` or `system`), `user_id` (NULL for system messages and deleted users), `author`, `body`, `created_at`, `edited_at` |
 | `files` | `message_id`, `name`, `mime`, `size`, `data` — deleted with their message |
 
-**Retention:** every insert runs in a transaction that also deletes all but the newest `max_messages` messages; their files go with them through `ON DELETE CASCADE`.
+**Retention:** every insert runs in a transaction that also deletes all but the newest `max_messages` text and file messages or, for a system message, all but the newest `max_system_messages` system messages; their files go with them through `ON DELETE CASCADE`.
 
 **Ownership:** a message belongs to its `user_id`, not its name, since a deleted user's name can be reused. `loadOwnMessage` in [server/chat.go](internal/server/chat.go) allows edit and delete for that user or the admin; system messages can only be deleted, by the admin. Deleting a user sets `user_id` to NULL (`ON DELETE SET NULL`): the message stays, marked `authorDeleted`.
 

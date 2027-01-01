@@ -75,8 +75,8 @@ Messages you sent have **Edit** and **Delete** buttons.
 
 ## How long messages are kept
 
-The chat keeps the latest 20 messages, system messages included. When a new one arrives, the oldest is deleted together with its file. The number is [configurable](configuration.md).
+The chat keeps the latest 20 messages. When a new one arrives, the oldest is deleted together with its file. System messages are counted separately: the latest 20 are kept, and they never replace yours. Both numbers are [configurable](configuration.md#retention-and-limits).
 
 ## Failed sign-ins
 
-Every failed attempt, whether a wrong setup PIN, username or code, or admin password, is announced in the chat with the source IP address. The alert doesn't say which username was tried. After 5 failures in a row, that address is locked out for 5 minutes. If you see alerts you can't explain, tell the admin, who can [revoke an account or give it a new QR code](administration.md#managing-users).
+Every failed attempt, whether a wrong setup PIN, username or code, or admin password, is announced in the chat with the source IP address. The alert doesn't say which username was tried. After 5 failures, that address is locked out for 5 minutes; signing in clears the failures you made on your own account. After 10 failures from all addresses together, [sign-ins are paused for everyone](troubleshooting.md#too-many-failed-attempts-on-this-server) for up to a minute at a time. You stay signed in meanwhile. If you see alerts you can't explain, tell the admin, who can [revoke an account or give it a new QR code](administration.md#managing-users).

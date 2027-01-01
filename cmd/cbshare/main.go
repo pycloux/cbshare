@@ -27,12 +27,14 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"log"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
+	"unicode/utf8"
 
 	"github.com/pycloux/cbshare/internal/config"
 	"github.com/pycloux/cbshare/internal/crypto"
@@ -171,6 +173,9 @@ func openStore(ctx context.Context, cfg config.Config, opts config.Options) (*st
 // start, before the key has been printed.
 var errInterrupted = errors.New("first start interrupted: no database was created; start again with --password")
 
+// minPasswordLen is the minimum length of the admin password, in characters.
+const minPasswordLen = 12
+
 // firstStart creates a new database. The key is derived from the password
 // plus random data, so it cannot be recomputed from the password later:
 // it is printed once, and the operator must keep it to restart the server.
@@ -184,6 +189,11 @@ var errInterrupted = errors.New("first start interrupted: no database was create
 // it. The slow steps (Argon2) cannot be interrupted mid-way, so ctx is
 // checked between steps.
 func firstStart(ctx context.Context, cfg config.Config, password string) (*store.Store, error) {
+	// If there is a database already, store.Create below says so, which is
+	// the more useful answer.
+	if _, err := os.Stat(cfg.Database); errors.Is(err, fs.ErrNotExist) && utf8.RuneCountInString(password) < minPasswordLen {
+		return nil, fmt.Errorf("the admin password is too short: use at least %d characters", minPasswordLen)
+	}
 	key, err := crypto.DeriveKey(password)
 	if err != nil {
 		return nil, err

@@ -39,7 +39,7 @@ func TestBinaryInterruptedFirstStart(t *testing.T) {
 	incomplete := 0
 	for i, delay := range delays {
 		db := filepath.Join(t.TempDir(), "cbshare.db")
-		cmd := exec.Command(bin, "--password", "pw", "--db", db,
+		cmd := exec.Command(bin, "--password", "interrupted start", "--db", db,
 			"--bind", "127.0.0.1", "--port", strconv.Itoa(freePort(t)))
 		var out bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &out

@@ -4,7 +4,7 @@ Setting up cbshare takes two minutes: start the server with an admin password, t
 
 ## 1. Start the server
 
-Choose an admin password and start cbshare with it:
+Choose an admin password of at least 12 characters and start cbshare with it:
 
 ```sh
 cbshare --password "choose-an-admin-password"

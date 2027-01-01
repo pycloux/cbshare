@@ -45,10 +45,11 @@ const SettingAdminHash = "admin_password_hash"
 // schemaVersion is stored in SQLite's user_version pragma.
 //
 //	1  one shared authenticator secret in settings (cpsync v0.2 only)
-//	2  a users table with one secret per user (every cbshare release)
+//	2  a users table with one secret per user
+//	3  users.last_totp_step
 //
-// Version 1 databases are refused (ErrOldSchema); see migrate.
-const schemaVersion = 2
+// Older versions are refused; see migrate.
+const schemaVersion = 3
 
 // schema creates the tables. Files live in their own table, one per
 // message at most, and disappear with their message (ON DELETE CASCADE,
@@ -70,7 +71,8 @@ CREATE TABLE IF NOT EXISTS users (
 	enrol_expires_at INTEGER,                   -- unix milliseconds, while pending
 	created_at       INTEGER NOT NULL,
 	activated_at     INTEGER,
-	last_login_at    INTEGER
+	last_login_at    INTEGER,
+	last_totp_step   INTEGER                    -- 30-second step of the last code used; NULL: none with this secret
 );
 CREATE UNIQUE INDEX IF NOT EXISTS users_single_admin ON users(is_admin) WHERE is_admin = 1;
 CREATE TABLE IF NOT EXISTS messages (
@@ -205,13 +207,13 @@ func databaseURI(path string, query url.Values) string {
 }
 
 // migrate creates the schema if needed. It refuses databases created by a
-// newer cbshare, whose schema this version might damage, and those in the
-// old shared-code format (schema 1), which are not migrated.
+// newer cbshare, whose schema this version might damage, and older ones,
+// which are not migrated (user_version is 0 in a file just created).
 //
 // There is no migration code yet. When the schema changes: bump
 // schemaVersion, keep the CREATE statements in schema at the new version
 // (they build new databases), and before running them upgrade an older
-// database step by step (2 to 3, then 3 to 4...) in one transaction,
+// database step by step (3 to 4, then 4 to 5...) in one transaction,
 // setting user_version at the end. Keep refusing versions newer than
 // schemaVersion. Add a store test that opens a database of each older
 // version.
@@ -222,6 +224,9 @@ func (s *Store) migrate() error {
 	}
 	if v == 1 {
 		return ErrOldSchema
+	}
+	if v != 0 && v < schemaVersion {
+		return fmt.Errorf("database schema version %d is older than this cbshare supports (%d): delete the database and start again with --password", v, schemaVersion)
 	}
 	if v > schemaVersion {
 		return fmt.Errorf("database schema version %d is newer than this cbshare supports (%d)", v, schemaVersion)

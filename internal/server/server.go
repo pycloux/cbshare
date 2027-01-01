@@ -79,12 +79,22 @@ type Server struct {
 	// now is the clock (time.Now, replaceable in tests to cross the
 	// 15-minute setup and rotation windows and the 24-hour enrolment
 	// window). Every time limit of the server uses it, never time.Now
-	// directly. replay refuses one-time codes already used.
+	// directly.
 	// dummySecret is checked when a sign-in names an unknown user, so that
 	// the response takes as long as for a real one.
 	now         func() time.Time
-	replay      *auth.ReplayGuard
 	dummySecret string
+
+	// accessMu makes changes of access take effect at once and for good.
+	// It is held exclusively to open a session (openSession) and to change
+	// an account or withdraw rights, and shared while a request checks its
+	// session and writes (holdSession, holdAdmin). Once an account has been
+	// revoked, therefore, no sign-in that was under way can open a session,
+	// and no request that was under way can still write.
+	//
+	// Never hold it while reading from or writing to a client, whose pace
+	// would then be everyone's. Lock it before mu, never after.
+	accessMu sync.RWMutex
 
 	mu            sync.Mutex
 	setupComplete bool               // the admin account exists
@@ -113,15 +123,14 @@ func New(cfg config.Config, st *store.Store, logger *log.Logger, version string)
 		version:  version,
 		mux:      http.NewServeMux(),
 		sessions: auth.NewSessions(cfg.SessionTimeout),
-		limiter:  auth.NewLimiter(cfg.MaxFailedAttempts, cfg.LockoutDuration),
+		limiter:  auth.NewLimiter(cfg.MaxFailedAttempts, cfg.LockoutDuration, cfg.MaxServerFailures),
 		hub:      newHub(),
 
 		hashSlots:      make(chan struct{}, maxConcurrentHashes),
 		hashWait:       10 * time.Second,
 		verifyPassword: crypto.VerifyPassword,
 
-		now:    time.Now,
-		replay: auth.NewReplayGuard(),
+		now: time.Now,
 	}
 	dummy, err := auth.NewEnrollment("unknown")
 	if err != nil {
@@ -280,11 +289,16 @@ func (s *Server) changed() {
 }
 
 // systemMessage posts a message from cbshare itself to the chat, such as a
-// failed sign-in alert. It counts toward the retention limit like any
-// other message. Failures are only logged: an alert that cannot be stored
-// must not break the request that triggered it.
+// failed sign-in alert. System messages have their own retention limit.
+// Failures are only logged: an alert that cannot be stored must not break
+// the request that triggered it.
+//
+// The message is posted even if ctx is cancelled: a client must not be able
+// to suppress the alert about its own failed attempt by disconnecting.
 func (s *Server) systemMessage(ctx context.Context, text string) {
-	if _, err := s.store.AddMessage(ctx, store.KindSystem, 0, store.SystemAuthor, text, s.cfg.MaxMessages); err != nil {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if _, err := s.store.AddMessage(ctx, store.KindSystem, 0, store.SystemAuthor, text, s.cfg.MaxSystemMessages); err != nil {
 		s.log.Printf("[chat] cannot post system message: %v", err)
 		return
 	}

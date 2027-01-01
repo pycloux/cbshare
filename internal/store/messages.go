@@ -52,7 +52,9 @@ type NewFile struct {
 
 // AddMessage inserts a message posted by user userID under the name
 // author (userID 0 for system messages) and keeps only the newest keep
-// messages, deleting older ones together with their files.
+// messages of its sort, deleting older ones together with their files.
+// System messages on one side, text and file messages on the other, are
+// counted separately: neither ever pushes the other out.
 func (s *Store) AddMessage(ctx context.Context, kind string, userID int64, author, body string, keep int) (Message, error) {
 	return s.insert(ctx, kind, userID, author, body, nil, keep)
 }
@@ -67,7 +69,7 @@ func (s *Store) AddFileMessage(ctx context.Context, userID int64, author, captio
 func nullID(id int64) sql.NullInt64 { return sql.NullInt64{Int64: id, Valid: id != 0} }
 
 // insert adds a message (and its file) and applies retention in a single
-// transaction, so the chat never holds more than keep messages, even
+// transaction, so the chat never holds more messages than allowed, even
 // briefly, and a failed insert leaves nothing behind.
 func (s *Store) insert(ctx context.Context, kind string, userID int64, author, body string, f *NewFile, keep int) (Message, error) {
 	// Timestamps are stored in milliseconds; truncate now so the returned
@@ -102,16 +104,22 @@ func (s *Store) insert(ctx context.Context, kind string, userID int64, author, b
 		}
 		m.File = &FileInfo{ID: fid, Name: f.Name, Mime: f.Mime, Size: int64(len(f.Data))}
 	}
-	if err := prune(ctx, tx, keep); err != nil {
+	if err := prune(ctx, tx, kind == KindSystem, keep); err != nil {
 		return Message{}, err
 	}
 	return m, tx.Commit()
 }
 
-// prune deletes every message but the newest keep; files go with them.
-func prune(ctx context.Context, tx *sql.Tx, keep int) error {
+// prune deletes every system message but the newest keep or, if system is
+// false, every other message but the newest keep; files go with them.
+//
+// The two are separate because anyone on the network can cause failed
+// sign-in alerts: they must never delete what people share.
+func prune(ctx context.Context, tx *sql.Tx, system bool, keep int) error {
 	_, err := tx.ExecContext(ctx,
-		"DELETE FROM messages WHERE id NOT IN (SELECT id FROM messages ORDER BY id DESC LIMIT ?)", keep)
+		`DELETE FROM messages WHERE (kind = ?1) = ?2 AND id NOT IN
+		 (SELECT id FROM messages WHERE (kind = ?1) = ?2 ORDER BY id DESC LIMIT ?3)`,
+		KindSystem, system, keep)
 	return err
 }
 

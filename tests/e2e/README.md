@@ -33,7 +33,7 @@ Reports: add `--html report.html --self-contained-html` for an HTML report. When
 | File | Contents |
 | --- | --- |
 | `cases.yaml` | Every case of the plan: title, priority, and whether it is `automated`, `planned` (not yet), `manual` (with the reason), or covered by the whole `suite`; `manual_part` says what of an automated case is still checked by hand |
-| `test_<group>.py` | The tests of one group of the plan (`test_su.py` for SU-01…SU-13, and so on) |
+| `test_<group>.py` | The tests of one group of the plan (`test_su.py` for SU-01…SU-14, and so on) |
 | `test_consistency.py` | Checks that `cases.yaml` and the tests agree |
 | `harness.py` | Starting and stopping cbshare, reading its console, the API client, TOTP codes, certificates |
 | `ui.py` | Browser helpers: screens, signing in, sending, finding messages |

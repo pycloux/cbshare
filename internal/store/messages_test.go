@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -112,4 +113,41 @@ func TestRetentionPurgesOldMessagesAndFiles(t *testing.T) {
 	if n != 0 {
 		t.Fatalf("%d orphan files", n)
 	}
+}
+
+// Alerts can be caused by anyone on the network, so they must never push
+// out what people share; nor does a busy chat hide the alerts.
+func TestRetentionCountsSystemMessagesApart(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newStore(t)
+	if _, err := s.AddFileMessage(ctx, 0, "a", "", NewFile{Name: "f", Mime: "text/plain", Data: []byte("x")}, 2); err != nil {
+		t.Fatal(err)
+	}
+	add := func(kind string, n, keep int) {
+		t.Helper()
+		for i := 0; i < n; i++ {
+			if _, err := s.AddMessage(ctx, kind, 0, "a", fmt.Sprint(kind, i), keep); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	want := func(bodies ...string) {
+		t.Helper()
+		list, err := s.Messages(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, m := range list {
+			got = append(got, m.Body)
+		}
+		if !slices.Equal(got, bodies) {
+			t.Fatalf("messages %q, want %q", got, bodies)
+		}
+	}
+	add(KindText, 1, 2)
+	add(KindSystem, 50, 3)
+	want("", "text0", "system47", "system48", "system49")
+	add(KindText, 30, 2)
+	want("system47", "system48", "system49", "text28", "text29")
 }

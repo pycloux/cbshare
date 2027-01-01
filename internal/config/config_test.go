@@ -16,7 +16,7 @@ func TestDefaultsAreValid(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.Port != 8443 || c.MaxMessages != 20 || c.MaxFileSizeMB != 20 || c.Mode != ModeSSE ||
-		c.PollInterval != 3*time.Second || c.MaxFailedAttempts != 5 ||
+		c.PollInterval != 3*time.Second || c.MaxFailedAttempts != 5 || c.MaxServerFailures != 10 || c.MaxSystemMessages != 20 ||
 		c.LockoutDuration != 5*time.Minute || c.SessionTimeout != 30*time.Minute || c.PINLength != 6 {
 		t.Fatalf("unexpected defaults: %+v", c)
 	}
@@ -71,6 +71,9 @@ func TestValidation(t *testing.T) {
 		{"--port", "0"},
 		{"--mode", "websocket"},
 		{"--max-messages", "0"},
+		{"--max-system-messages", "0"},
+		{"--max-server-failures", "4"}, // below max_failed_attempts
+		{"--max-attempts", "11"},       // above max_server_failures
 		{"--tls-cert", "a.pem"},
 		{"--poll-interval", "10ms"},
 	}
@@ -88,6 +91,18 @@ func TestOptions(t *testing.T) {
 	}
 	if opts.Password != "s3cret" || opts.Key != "" {
 		t.Fatalf("got %+v", opts)
+	}
+}
+
+func TestServerLimitAndSystemMessages(t *testing.T) {
+	p := writeFile(t, "max_server_failures: 30\nmax_system_messages: 7\n")
+	cfg, _, err := Parse([]string{"--config", p}, io.Discard)
+	if err != nil || cfg.MaxServerFailures != 30 || cfg.MaxSystemMessages != 7 {
+		t.Fatalf("from file: %+v, %v", cfg, err)
+	}
+	cfg, _, err = Parse([]string{"--config", p, "--max-server-failures", "5", "--max-system-messages", "1"}, io.Discard)
+	if err != nil || cfg.MaxServerFailures != 5 || cfg.MaxSystemMessages != 1 {
+		t.Fatalf("flags over file: %+v, %v", cfg, err)
 	}
 }
 

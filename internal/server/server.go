@@ -79,12 +79,22 @@ type Server struct {
 	// now is the clock (time.Now, replaceable in tests to cross the
 	// 15-minute setup and rotation windows and the 24-hour enrolment
 	// window). Every time limit of the server uses it, never time.Now
-	// directly. replay refuses one-time codes already used.
+	// directly.
 	// dummySecret is checked when a sign-in names an unknown user, so that
 	// the response takes as long as for a real one.
 	now         func() time.Time
-	replay      *auth.ReplayGuard
 	dummySecret string
+
+	// accessMu makes changes of access take effect at once and for good.
+	// It is held exclusively to open a session (openSession) and to change
+	// an account or withdraw rights, and shared while a request checks its
+	// session and writes (holdSession, holdAdmin). Once an account has been
+	// revoked, therefore, no sign-in that was under way can open a session,
+	// and no request that was under way can still write.
+	//
+	// Never hold it while reading from or writing to a client, whose pace
+	// would then be everyone's. Lock it before mu, never after.
+	accessMu sync.RWMutex
 
 	mu            sync.Mutex
 	setupComplete bool               // the admin account exists
@@ -120,8 +130,7 @@ func New(cfg config.Config, st *store.Store, logger *log.Logger, version string)
 		hashWait:       10 * time.Second,
 		verifyPassword: crypto.VerifyPassword,
 
-		now:    time.Now,
-		replay: auth.NewReplayGuard(),
+		now: time.Now,
 	}
 	dummy, err := auth.NewEnrollment("unknown")
 	if err != nil {

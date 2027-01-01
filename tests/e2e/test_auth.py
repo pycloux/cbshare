@@ -200,4 +200,4 @@ def test_a_server_restart_ends_every_session(ready, client):
     for page in pages:
         page.reload()
         expect_screen(page, "login")
-    ApiClient(ready.server.base_url).login(ready.accounts, "anna")  # same account and code
+    ApiClient(ready.server.base_url).login(ready.accounts, "anna")  # same account

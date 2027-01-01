@@ -24,6 +24,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -76,8 +77,7 @@ func (s *Server) withUser(touchSession bool, h http.HandlerFunc) http.HandlerFun
 	return func(w http.ResponseWriter, r *http.Request) {
 		ss, ok := s.currentSession(r, touchSession)
 		if !ok {
-			clearCookie(w, sessionCookie)
-			writeError(w, http.StatusUnauthorized, "unauthenticated", "Your session has ended. Sign in again.")
+			sessionEnded(w)
 			return
 		}
 		if !checkCSRF(w, r, ss.CSRF) {
@@ -85,6 +85,31 @@ func (s *Server) withUser(touchSession bool, h http.HandlerFunc) http.HandlerFun
 		}
 		h(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, ss)))
 	}
+}
+
+// holdSession is called by a handler just before it writes, once it has
+// read the request. withUser checked the session before the body arrived,
+// which a client can delay at will: the session may have ended since, or
+// lost its admin rights. holdSession checks it again, and keeps access from
+// changing until the handler calls release, which it must do before it
+// answers. If the session has ended it answers 401 and returns false.
+//
+// The session returned is the current one; use it, not sessionFrom.
+func (s *Server) holdSession(w http.ResponseWriter, r *http.Request) (ss auth.Session, release func(), ok bool) {
+	s.accessMu.RLock()
+	ss, ok = s.sessions.Get(sessionFrom(r).Token, noTouch)
+	if !ok {
+		s.accessMu.RUnlock()
+		sessionEnded(w)
+		return auth.Session{}, nil, false
+	}
+	return ss, sync.OnceFunc(s.accessMu.RUnlock), true
+}
+
+// sessionEnded answers a request whose session does not exist or has ended.
+func sessionEnded(w http.ResponseWriter) {
+	clearCookie(w, sessionCookie)
+	writeError(w, http.StatusUnauthorized, "unauthenticated", "Your session has ended. Sign in again.")
 }
 
 // currentSession looks up the session named by the request's cookie.
@@ -318,6 +343,26 @@ func (s *Server) accountLabel(name string) string {
 	return name + "@" + s.PublicHost()
 }
 
+// openSession records the sign-in of user with a valid code of time step
+// step, and opens their session. Both happen under accessMu, so that an
+// account changed meanwhile gets no session: either RecordLogin sees the
+// change, or the change comes after and ends the session.
+func (s *Server) openSession(r *http.Request, user store.User, step int64, now time.Time) (ss auth.Session, activated bool, err error) {
+	s.accessMu.Lock()
+	defer s.accessMu.Unlock()
+	activated, err = s.store.RecordLogin(r.Context(), user.ID, user.Secret, step, now)
+	if err != nil {
+		return auth.Session{}, false, err
+	}
+	// Always issue a fresh session token after authentication, ending any
+	// previous one (protects against session fixation).
+	if c, err := r.Cookie(sessionCookie); err == nil {
+		s.sessions.End(c.Value)
+	}
+	ss, err = s.sessions.Create(clientIP(r), auth.User{ID: user.ID, Name: user.Name, IsAdmin: user.Admin})
+	return ss, activated, err
+}
+
 // POST /api/login {username, code} — sign in with the current code from
 // the user's own authenticator entry.
 //
@@ -356,9 +401,22 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	step, valid := auth.ValidateCodeStep(req.Code, secret, now)
 	valid = valid && secret != s.dummySecret
-	if valid && !s.replay.Use(user.ID, step) {
-		valid = false
-		s.log.Printf("[auth] reused one-time code for %q from %s", user.Name, ip)
+	var (
+		ss        auth.Session
+		activated bool
+	)
+	if valid {
+		ss, activated, err = s.openSession(r, user, step, now)
+		switch {
+		case errors.Is(err, store.ErrCodeUsed):
+			valid = false
+			s.log.Printf("[auth] reused one-time code for %q from %s", user.Name, ip)
+		case errors.Is(err, store.ErrNoUser):
+			valid = false // the account changed while the code was being checked
+		case err != nil:
+			s.internalError(w, err)
+			return
+		}
 	}
 	if !valid {
 		s.log.Printf("[auth] failed sign-in as %q from %s", truncate(name, maxUsernameLen), ip)
@@ -366,21 +424,6 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	attempt.Succeed()
-	activated, err := s.store.RecordLogin(r.Context(), user.ID, now)
-	if err != nil {
-		s.internalError(w, err)
-		return
-	}
-	// Always issue a fresh session token after authentication, ending any
-	// previous one (protects against session fixation).
-	if c, err := r.Cookie(sessionCookie); err == nil {
-		s.sessions.End(c.Value)
-	}
-	ss, err := s.sessions.Create(ip, auth.User{ID: user.ID, Name: user.Name, IsAdmin: user.Admin})
-	if err != nil {
-		s.internalError(w, err)
-		return
-	}
 	// The token travels only in an HttpOnly cookie; the CSRF token is
 	// returned in the body because the page must send it back in a header.
 	setCookie(w, sessionCookie, ss.Token)
@@ -416,7 +459,9 @@ func truncate(s string, n int) string {
 // a browser whose session already expired can still "sign out" cleanly.
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(sessionCookie); err == nil {
+		s.accessMu.Lock()
 		s.sessions.End(c.Value)
+		s.accessMu.Unlock()
 	}
 	clearCookie(w, sessionCookie)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})

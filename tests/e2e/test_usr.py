@@ -333,3 +333,9 @@ def test_a_replayed_code_is_refused(ready):
     r = second.try_login("kim", code)
     assert r.status == 401, r.body
     ready.server.wait_for(r'\[auth\] reused one-time code for "kim"')
+
+    # Nor does a restart make it valid again.
+    ready.server.restart(same_port=True)
+    r = ready.api("127.0.0.2").try_login("kim", code)
+    assert r.status == 401, r.body
+    ready.server.wait_for(r'\[auth\] reused one-time code for "kim"')

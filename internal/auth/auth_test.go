@@ -380,7 +380,7 @@ func TestEndUser(t *testing.T) {
 	}
 }
 
-func TestValidateCodeStepAndReplay(t *testing.T) {
+func TestValidateCodeStep(t *testing.T) {
 	e, err := NewEnrollment("alice@192.168.1.10:8443")
 	if err != nil {
 		t.Fatal(err)
@@ -397,26 +397,5 @@ func TestValidateCodeStepAndReplay(t *testing.T) {
 	// The same code 30 s later still validates, for the same step.
 	if step2, ok := ValidateCodeStep(code, e.Secret, now.Add(30*time.Second)); !ok || step2 != step {
 		t.Fatalf("previous-window step = %d, %v", step2, ok)
-	}
-
-	g := NewReplayGuard()
-	if !g.Use(1, step) {
-		t.Fatal("first use refused")
-	}
-	if g.Use(1, step) {
-		t.Fatal("replayed code accepted")
-	}
-	if g.Use(1, step-1) {
-		t.Fatal("older code accepted after a newer one")
-	}
-	if !g.Use(2, step) {
-		t.Fatal("another user's code refused")
-	}
-	if !g.Use(1, step+1) {
-		t.Fatal("next step refused")
-	}
-	g.Forget(1)
-	if !g.Use(1, step) {
-		t.Fatal("Forget did not reset the user")
 	}
 }

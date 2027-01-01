@@ -10,9 +10,11 @@ package server
 // users' codes are managed in users.go.
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/pycloux/cbshare/internal/auth"
@@ -32,12 +34,40 @@ type pendingRotation struct {
 // unlocked.
 func (s *Server) withAdmin(h http.HandlerFunc) http.HandlerFunc {
 	return s.withUser(touch, func(w http.ResponseWriter, r *http.Request) {
-		if ss := sessionFrom(r); !ss.Admin || !ss.IsAdminUser {
-			writeError(w, http.StatusForbidden, "admin_required", "Unlock admin with the admin password first.")
+		if !isAdmin(sessionFrom(r)) {
+			adminRequired(w)
 			return
 		}
 		h(w, r)
 	})
+}
+
+// isAdmin reports whether admin rights are unlocked in ss.
+func isAdmin(ss auth.Session) bool { return ss.Admin && ss.IsAdminUser }
+
+func adminRequired(w http.ResponseWriter) {
+	writeError(w, http.StatusForbidden, "admin_required", "Unlock admin with the admin password first.")
+}
+
+// holdAdmin is holdSession for handlers that change an account: admin
+// rights must still be unlocked, and nothing else that depends on access
+// runs until release is called.
+//
+// Such a change must not be cut short by the client disconnecting, between
+// the account and its sessions: use the context returned for it.
+func (s *Server) holdAdmin(w http.ResponseWriter, r *http.Request) (ctx context.Context, release func(), ok bool) {
+	s.accessMu.Lock()
+	ss, ok := s.sessions.Get(sessionFrom(r).Token, noTouch)
+	if ok && isAdmin(ss) {
+		return context.WithoutCancel(r.Context()), sync.OnceFunc(s.accessMu.Unlock), true
+	}
+	s.accessMu.Unlock()
+	if ok {
+		adminRequired(w)
+	} else {
+		sessionEnded(w)
+	}
+	return nil, nil, false
 }
 
 // POST /api/admin/login {password} — unlock admin rights for this session.
@@ -53,6 +83,11 @@ func (s *Server) handleAdminLogin(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 	}
 	if !readJSON(w, r, &req) {
+		return
+	}
+	// The session may have ended while the body was being sent.
+	if _, ok := s.sessions.Get(sessionFrom(r).Token, noTouch); !ok {
+		sessionEnded(w)
 		return
 	}
 	attempt, ok := s.beginAttempt(w, r, targetAdminPassword)
@@ -88,7 +123,10 @@ func (s *Server) handleAdminLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	attempt.Succeed()
 	ss := sessionFrom(r)
-	s.sessions.SetAdmin(ss.Token, true)
+	if !s.sessions.SetAdmin(ss.Token, true) {
+		sessionEnded(w) // it ended while the password was being checked
+		return
+	}
 	s.log.Printf("[admin] %q unlocked admin from %s", ss.Username, ip)
 	writeJSON(w, http.StatusOK, map[string]bool{"admin": true})
 }
@@ -119,7 +157,9 @@ func (s *Server) acquireHashSlot(w http.ResponseWriter, r *http.Request) (releas
 // POST /api/admin/logout — give up admin rights.
 func (s *Server) handleAdminLogout(w http.ResponseWriter, r *http.Request) {
 	ss := sessionFrom(r)
+	s.accessMu.Lock()
 	s.sessions.SetAdmin(ss.Token, false)
+	s.accessMu.Unlock()
 	s.mu.Lock()
 	if s.rotation != nil && s.rotation.session == ss.Token {
 		s.rotation = nil
@@ -156,6 +196,11 @@ func (s *Server) handleRotateCancel(w http.ResponseWriter, r *http.Request) {
 // secret and sign out the admin's sessions. Other users are not affected.
 func (s *Server) handleRotateConfirm(w http.ResponseWriter, r *http.Request) {
 	ss := sessionFrom(r)
+	ctx, release, ok := s.holdAdmin(w, r)
+	if !ok {
+		return
+	}
+	defer release()
 	s.mu.Lock()
 	p := s.rotation
 	if p == nil || p.session != ss.Token || s.now().After(p.expires) {
@@ -163,19 +208,18 @@ func (s *Server) handleRotateConfirm(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "rotation_expired", "This QR code has expired. Create a new one.")
 		return
 	}
-	if err := s.store.SetUserSecret(r.Context(), ss.UserID, p.secret, nil); err != nil {
+	if err := s.store.SetUserSecret(ctx, ss.UserID, p.secret, nil); err != nil {
 		s.mu.Unlock()
 		s.internalError(w, err)
 		return
 	}
 	s.rotation = nil
 	s.mu.Unlock()
-	s.replay.Forget(ss.UserID)
-
 	// EndUser closes the sessions' Done channels, which sends "logout" on
 	// each of the admin's open event streams.
-	s.systemMessage(r.Context(), "The admin replaced their own authenticator code.")
 	n := s.sessions.EndUser(ss.UserID)
+	release()
+	s.systemMessage(ctx, "The admin replaced their own authenticator code.")
 	clearCookie(w, sessionCookie)
 	s.log.Printf("[admin] %q replaced the admin account's secret; %d admin session(s) signed out", ss.Username, n)
 	writeJSON(w, http.StatusOK, map[string]int{"signedOut": n})

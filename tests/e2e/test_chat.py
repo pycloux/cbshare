@@ -38,7 +38,9 @@ def test_post_a_message(ready, two):
     expect(mine).to_have_class(re.compile(r"\bown\b"))
     expect(mine.locator(".msg-author")).to_have_text("Anna laptop")
     expect(mine.locator(".msg-time")).to_have_text(re.compile(r"\d"))  # a time is shown
-    assert mine.evaluate("e => getComputedStyle(e).alignSelf") == "flex-end"  # on the right
+    mine_box = mine.bounding_box()
+    feed_box = anna.locator("#feed-inner").bounding_box()
+    assert abs(mine_box["x"] + mine_box["width"] - feed_box["x"] - feed_box["width"]) < 1  # on the right
 
     theirs = message(nas, "hello from Anna")
     expect(theirs).to_be_visible(timeout=3000)  # live, without reloading

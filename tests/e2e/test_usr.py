@@ -157,6 +157,7 @@ def test_the_qr_code_is_shown_only_once(ready, client):
     secret = admin.inner_text("#user-qr-secret").strip()
     admin.keyboard.press("Escape")  # closed without "Done"
     expect(admin.locator("#dlg-user-qr")).to_be_hidden()
+    admin.wait_for_function("() => !document.querySelector('#user-qr-img').hasAttribute('src')")
     assert admin.get_attribute("#user-qr-img", "src") is None
     expect(admin.locator("#user-qr-secret")).to_have_text("")
     assert secret not in admin.content()

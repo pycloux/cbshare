@@ -89,12 +89,12 @@ CONTRAST = """el => {
 @pytest.mark.parametrize("scheme", ["light", "dark"])
 def test_light_and_dark_mode(server, client, scheme, browser_name, browser_type, browser_type_launch_args):
     if browser_name == "firefox":
-        # Playwright's colour-scheme emulation has no effect in its Firefox
-        # (matchMedia still reports light), so Firefox is started with its
-        # own preference instead, as a user's system setting would.
+        # Depending on the version, Playwright's Firefox follows either the
+        # emulated colour scheme or its own preference, as set by a user's
+        # system setting. Set both, or the context's default (light) may win.
         browser = browser_type.launch(**browser_type_launch_args, firefox_user_prefs={
             "layout.css.prefers-color-scheme.content-override": 0 if scheme == "dark" else 1})
-        page = browser.new_context(ignore_https_errors=True, bypass_csp=True).new_page()
+        page = browser.new_context(ignore_https_errors=True, bypass_csp=True, color_scheme=scheme).new_page()
     else:
         browser = None
         page = client(color_scheme=scheme)

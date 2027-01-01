@@ -146,7 +146,7 @@ internal/
   crypto/            key derivation and display format, password hashing, PINs, tokens
   store/             encrypted SQLite database: settings, users, messages, files, retention
   tlsutil/           self-signed certificate (kept in the database) or your own
-  auth/              building blocks without HTTP: lockout, sessions, TOTP secrets, replay guard
+  auth/              building blocks without HTTP: lockout, sessions, TOTP secrets
   server/            HTTPS server and JSON API
     server.go          Server type, routes, startup and shutdown, JSON helpers
     security.go        security headers, same-origin and anti-CSRF checks
@@ -214,8 +214,8 @@ sequenceDiagram
     B->>S: chat requests (cookie + X-CSRF-Token)
 ```
 
-- **One secret per user** ([internal/auth/totp.go](internal/auth/totp.go), [internal/server/users.go](internal/server/users.go)): a valid code proves who someone is, and the account name is shown next to their messages. `handleLogin` checks the code against the named user's secret only; an unknown name is checked against a dummy secret, so every failure looks the same. A `ReplayGuard` refuses a code of a time step the user already signed in with. A new QR code waits 24 hours for its first sign-in (`firstSignInWindow`), then expires (`expireEnrolments`, also run by the janitor).
-- **Sessions** ([internal/auth/sessions.go](internal/auth/sessions.go)) live only in memory. Each has a random token (in an HttpOnly cookie), a CSRF token, the user's id and name, whether it is the admin account, an admin-rights flag, and a `Done` channel closed when it ends. `EndUser` ends all of one user's sessions when their access changes. Requests marked `touch` reset the 30-minute inactivity timer; background requests (polling, event stream) don't.
+- **One secret per user** ([internal/auth/totp.go](internal/auth/totp.go), [internal/server/users.go](internal/server/users.go)): a valid code proves who someone is, and the account name is shown next to their messages. `handleLogin` checks the code against the named user's secret only; an unknown name is checked against a dummy secret, so every failure looks the same. `RecordLogin` ([internal/store/users.go](internal/store/users.go)) then decides, on the account as it is at that moment, and refuses a code of a time step the user already signed in with. A new QR code waits 24 hours for its first sign-in (`firstSignInWindow`), then expires (`expireEnrolments`, also run by the janitor).
+- **Sessions** ([internal/auth/sessions.go](internal/auth/sessions.go)) live only in memory. Each has a random token (in an HttpOnly cookie), a CSRF token, the user's id and name, whether it is the admin account, an admin-rights flag, and a `Done` channel closed when it ends. `EndUser` ends all of one user's sessions when their access changes. `accessMu` ([internal/server/server.go](internal/server/server.go)) makes such changes final: a handler that writes checks its session again under it (`holdSession`, `holdAdmin`), after reading the request. Requests marked `touch` reset the 30-minute inactivity timer; background requests (polling, event stream) don't.
 - **Lockout** ([internal/auth/limiter.go](internal/auth/limiter.go)) counts failures per IP, and for the server as a whole, for the PIN, the code and the admin password. A success clears only the failures its IP made on the same account or credential. Each check first reads the request, then reserves an attempt (`beginAttempt` in [server/auth.go](internal/server/auth.go)), which counts against both limits until it is settled as a failure (`authFailed`, which also posts a system message with the IP), a success, or cancelled; so parallel requests cannot get more guesses checked than allowed. Admin password checks (Argon2id) also wait for one of two slots (`acquireHashSlot` in [server/admin.go](internal/server/admin.go)), which bounds CPU and memory use.
 - **Admin** ([internal/server/admin.go](internal/server/admin.go)) is a flag on a session of the admin account, set after checking the password hash; other accounts are refused before the password is checked. **Rotation** replaces the admin's own secret in two steps (show, then confirm) and ends only the admin's sessions.
 
@@ -226,7 +226,7 @@ All in the encrypted database ([internal/store](internal/store)):
 | Table | Content |
 | --- | --- |
 | `settings` | key/value: `admin_password_hash`, `tls_cert_pem`, `tls_key_pem` |
-| `users` | `id`, `name`, `name_key` (lower case, unique), `is_admin` (one row at most), `status` (`pending`, `active`, `revoked`, `expired`), `totp_secret` (erased once revoked or expired), `enrol_expires_at`, `created_at`, `activated_at`, `last_login_at` |
+| `users` | `id`, `name`, `name_key` (lower case, unique), `is_admin` (one row at most), `status` (`pending`, `active`, `revoked`, `expired`), `totp_secret` (erased once revoked or expired), `enrol_expires_at`, `created_at`, `activated_at`, `last_login_at`, `last_totp_step` (30-second step of the last code used) |
 | `messages` | `id`, `kind` (`text`, `file` or `system`), `user_id` (NULL for system messages and deleted users), `author`, `body`, `created_at`, `edited_at` |
 | `files` | `message_id`, `name`, `mime`, `size`, `data` — deleted with their message |
 
@@ -234,7 +234,7 @@ All in the encrypted database ([internal/store](internal/store)):
 
 **Ownership:** a message belongs to its `user_id`, not its name, since a deleted user's name can be reused. `loadOwnMessage` in [server/chat.go](internal/server/chat.go) allows edit and delete for that user or the admin; system messages can only be deleted, by the admin. Deleting a user sets `user_id` to NULL (`ON DELETE SET NULL`): the message stays, marked `authorDeleted`.
 
-**Schema version:** `PRAGMA user_version` is 2. Databases in the old shared-code format (version 1, written only by cpsync v0.2, the project cbshare grew out of) are refused with `store.ErrOldSchema`; there is no migration.
+**Schema version:** `PRAGMA user_version` is 3. Databases in the old shared-code format (version 1, written only by cpsync v0.2, the project cbshare grew out of) are refused with `store.ErrOldSchema`; there is no migration.
 
 ### Live updates
 

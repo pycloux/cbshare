@@ -2,7 +2,7 @@
 //
 //	limiter.go   lockout of an IP, and server-wide limit, after repeated failures
 //	sessions.go  in-memory browser sessions with an inactivity timeout
-//	totp.go      TOTP secrets: QR codes, code validation, replay guard
+//	totp.go      TOTP secrets: QR codes, code validation
 //
 // The package has no HTTP code; package server decides when to use these.
 // Everything here is safe for concurrent use.

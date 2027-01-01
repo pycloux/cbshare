@@ -32,6 +32,9 @@ var (
 	ErrNameTaken = errors.New("this username is already in use")
 	// ErrUserLimit is returned by CreateUser when the limit is reached.
 	ErrUserLimit = errors.New("the maximum number of users is reached")
+	// ErrCodeUsed is returned by RecordLogin when a code of the same time
+	// step, or of a later one, has already been used.
+	ErrCodeUsed = errors.New("this one-time code has already been used")
 )
 
 // User is a person who can sign in. Secret is the base32 TOTP secret, or
@@ -210,32 +213,61 @@ func (s *Store) exec(ctx context.Context, query string, args ...any) error {
 // SetUserSecret gives a user a new secret, replacing the old one at once.
 // With a non-nil enrolExpires the user becomes pending until that time;
 // with nil the user stays (or becomes) active, which is used when the admin
-// replaces their own code.
+// replaces their own code. Codes of the new secret start afresh.
 func (s *Store) SetUserSecret(ctx context.Context, id int64, secret string, enrolExpires *time.Time) error {
 	if enrolExpires != nil {
 		return s.exec(ctx,
-			"UPDATE users SET totp_secret = ?, status = ?, enrol_expires_at = ?, activated_at = NULL WHERE id = ?",
+			"UPDATE users SET totp_secret = ?, status = ?, enrol_expires_at = ?, activated_at = NULL, last_totp_step = NULL WHERE id = ?",
 			secret, StatusPending, enrolExpires.UnixMilli(), id)
 	}
 	return s.exec(ctx,
-		"UPDATE users SET totp_secret = ?, status = ?, enrol_expires_at = NULL WHERE id = ?",
+		"UPDATE users SET totp_secret = ?, status = ?, enrol_expires_at = NULL, last_totp_step = NULL WHERE id = ?",
 		secret, StatusActive, id)
 }
 
-// RecordLogin notes a successful sign-in: a pending user becomes active.
-// It returns whether the user was activated by this sign-in.
-func (s *Store) RecordLogin(ctx context.Context, id int64, now time.Time) (activated bool, err error) {
+// RecordLogin accepts a sign-in as user id with a code of secret for time
+// step step, and notes it: a pending user becomes active. It returns
+// whether the user was activated by this sign-in.
+//
+// The caller checked the code against the user as read a moment ago, so
+// this is where the sign-in is decided, in one transaction. It fails with
+// ErrNoUser if the account has changed meanwhile (deleted, revoked,
+// expired, or given another secret), and with ErrCodeUsed if the code is
+// not newer than the last one used: someone who sees a code being typed
+// could otherwise reuse it while it is valid. The step is stored, so this
+// holds across restarts.
+func (s *Store) RecordLogin(ctx context.Context, id int64, secret string, step int64, now time.Time) (activated bool, err error) {
 	ms := now.UnixMilli()
-	res, err := s.db.ExecContext(ctx,
-		"UPDATE users SET status = ?, enrol_expires_at = NULL, activated_at = ?, last_login_at = ? WHERE id = ? AND status = ?",
-		StatusActive, ms, ms, id, StatusPending)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
-	if n, _ := res.RowsAffected(); n > 0 {
-		return true, nil
+	defer tx.Rollback()
+	var (
+		status string
+		last   sql.NullInt64
+	)
+	err = tx.QueryRowContext(ctx,
+		`SELECT status, last_totp_step FROM users
+		 WHERE id = ? AND totp_secret = ? AND (status = ? OR (status = ? AND enrol_expires_at > ?))`,
+		id, secret, StatusActive, StatusPending, ms).Scan(&status, &last)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrNoUser
 	}
-	return false, s.exec(ctx, "UPDATE users SET last_login_at = ? WHERE id = ?", ms, id)
+	if err != nil {
+		return false, err
+	}
+	if last.Valid && step <= last.Int64 {
+		return false, ErrCodeUsed
+	}
+	activated = status == StatusPending
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE users SET status = ?, enrol_expires_at = NULL, last_login_at = ?, last_totp_step = ?,
+		 activated_at = CASE WHEN ? THEN ? ELSE activated_at END WHERE id = ?`,
+		StatusActive, ms, step, activated, ms, id); err != nil {
+		return false, err
+	}
+	return activated, tx.Commit()
 }
 
 // RevokeUser withdraws a user's access and erases their secret.

@@ -3,7 +3,10 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -81,10 +84,10 @@ func TestUserLifecycle(t *testing.T) {
 	bob := mustCreate(t, s, NewUser{Name: "bob", Status: StatusPending, Secret: "BBBB", EnrolExpiresAt: t0.Add(time.Hour)})
 
 	// First sign-in activates.
-	if activated, err := s.RecordLogin(ctx, bob.ID, t0.Add(time.Minute)); err != nil || !activated {
+	if activated, err := s.RecordLogin(ctx, bob.ID, "BBBB", 100, t0.Add(time.Minute)); err != nil || !activated {
 		t.Fatalf("RecordLogin = %v, %v", activated, err)
 	}
-	if activated, err := s.RecordLogin(ctx, bob.ID, t0.Add(2*time.Minute)); err != nil || activated {
+	if activated, err := s.RecordLogin(ctx, bob.ID, "BBBB", 101, t0.Add(2*time.Minute)); err != nil || activated {
 		t.Fatalf("second RecordLogin = %v, %v", activated, err)
 	}
 	got, _ := s.UserByID(ctx, bob.ID)
@@ -178,18 +181,115 @@ func TestDeleteUserKeepsMessages(t *testing.T) {
 	}
 }
 
+// A sign-in is decided on the account as it is when it is recorded, not as
+// it was when the code was checked.
+func TestRecordLoginChecksTheAccount(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newStore(t)
+	exp := t0.Add(time.Hour)
+	create := func(name, status string) User {
+		return mustCreate(t, s, NewUser{Name: name, Status: status, Secret: "OLD", EnrolExpiresAt: exp})
+	}
+	refused := func(what string, u User, now time.Time) {
+		t.Helper()
+		before, _ := s.UserByID(ctx, u.ID)
+		if _, err := s.RecordLogin(ctx, u.ID, "OLD", 100, now); !errors.Is(err, ErrNoUser) {
+			t.Fatalf("%s: RecordLogin = %v, want ErrNoUser", what, err)
+		}
+		if after, _ := s.UserByID(ctx, u.ID); !reflect.DeepEqual(before, after) {
+			t.Fatalf("%s: a refused sign-in changed the account from %+v to %+v", what, before, after)
+		}
+	}
+
+	revoked := create("revoked", StatusActive)
+	s.RevokeUser(ctx, revoked.ID)
+	refused("revoked", revoked, t0)
+
+	deleted := create("deleted", StatusActive)
+	s.DeleteUser(ctx, deleted.ID)
+	refused("deleted", deleted, t0)
+
+	// The new code must stay unused, with its time limit.
+	renewed := create("renewed", StatusActive)
+	s.SetUserSecret(ctx, renewed.ID, "NEW", &exp)
+	refused("new QR code", renewed, t0)
+	if u, _ := s.UserByID(ctx, renewed.ID); u.Status != StatusPending || u.EnrolExpiresAt == nil {
+		t.Fatalf("the new QR code is no longer pending: %+v", u)
+	}
+
+	refused("expired QR code", create("late", StatusPending), exp)
+}
+
+func TestRecordLoginAcceptsEachCodeOnce(t *testing.T) {
+	ctx := context.Background()
+	s, path := newStore(t)
+	bob := mustCreate(t, s, NewUser{Name: "bob", Status: StatusActive, Secret: "S"})
+	kim := mustCreate(t, s, NewUser{Name: "kim", Status: StatusActive, Secret: "S"})
+	login := func(u User, secret string, step int64, want error) {
+		t.Helper()
+		if _, err := s.RecordLogin(ctx, u.ID, secret, step, t0); !errors.Is(err, want) {
+			t.Fatalf("step %d: RecordLogin = %v, want %v", step, err, want)
+		}
+	}
+	login(bob, "S", 100, nil)
+	login(bob, "S", 100, ErrCodeUsed)
+	login(bob, "S", 99, ErrCodeUsed)
+	login(kim, "S", 100, nil) // each user has their own codes
+	login(bob, "S", 101, nil)
+
+	// A restart does not make a used code valid again.
+	s.Close()
+	s, err := Open(path, testKey(3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	login(bob, "S", 101, ErrCodeUsed)
+
+	// A new secret starts afresh.
+	exp := t0.Add(time.Hour)
+	if err := s.SetUserSecret(ctx, bob.ID, "T", &exp); err != nil {
+		t.Fatal(err)
+	}
+	login(bob, "T", 101, nil)
+	if err := s.SetUserSecret(ctx, bob.ID, "U", nil); err != nil {
+		t.Fatal(err)
+	}
+	login(bob, "U", 101, nil)
+}
+
 func TestOldSchemaRefused(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "old.db")
 	s, err := Create(path, testKey(5))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Pretend this is a database in the old shared-code format (schema 1).
-	if _, err := s.db.Exec("PRAGMA user_version = 1"); err != nil {
-		t.Fatal(err)
-	}
 	s.Close()
+	setVersion := func(v int) {
+		t.Helper()
+		db, err := open(path, testKey(5))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if _, err := db.db.Exec(fmt.Sprintf("PRAGMA user_version = %d", v)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 1 is the old format with one authenticator code for everyone.
+	setVersion(1)
 	if _, err := Open(path, testKey(5)); !errors.Is(err, ErrOldSchema) {
 		t.Fatalf("Open schema 1 database: %v", err)
 	}
+	for v, want := range map[int]string{schemaVersion - 1: "older", schemaVersion + 1: "newer"} {
+		setVersion(v)
+		if _, err := Open(path, testKey(5)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("Open schema %d database: %v, want an error saying it is %s", v, err, want)
+		}
+	}
+	setVersion(schemaVersion)
+	if s, err = Open(path, testKey(5)); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
 }

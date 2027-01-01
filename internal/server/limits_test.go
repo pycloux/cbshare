@@ -92,14 +92,14 @@ func TestOwnSignInClearsOwnMistakes(t *testing.T) {
 	}
 }
 
-// heldRequest starts a POST whose body is only sent when finish is called.
-// It returns once the handler is waiting for that body.
-func (h *harness) heldRequest(path string) (finish func(body string) *httptest.ResponseRecorder) {
+// heldRequest starts a request from browser c whose body is only sent when
+// finish is called. It returns once the handler is waiting for that body.
+func (h *harness) heldRequest(c *client, method, path, contentType string) (finish func(body string) *httptest.ResponseRecorder) {
+	h.t.Helper()
 	pr, pw := io.Pipe()
 	waiting := make(chan struct{})
-	r := httptest.NewRequest("POST", path, &notifyReader{r: pr, reading: waiting})
-	r.Header.Set("Content-Type", "application/json")
-	r.RemoteAddr = "10.0.0.9:50000"
+	r := c.request(method, path, &notifyReader{r: pr, reading: waiting})
+	r.Header.Set("Content-Type", contentType)
 	w := httptest.NewRecorder()
 	done := make(chan struct{})
 	go func() {
@@ -113,6 +113,23 @@ func (h *harness) heldRequest(path string) (finish func(body string) *httptest.R
 		<-done
 		return w
 	}
+}
+
+// request builds a request from browser c, to pass directly to the handler.
+func (c *client) request(method, path string, body io.Reader) *http.Request {
+	c.h.t.Helper()
+	r := httptest.NewRequest(method, path, body)
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("X-CSRF-Token", c.csrf)
+	r.RemoteAddr = "10.0.0.9:50000"
+	serverURL, err := url.Parse(c.h.ts.URL)
+	if err != nil {
+		c.h.t.Fatal(err)
+	}
+	for _, ck := range c.http.Jar.Cookies(serverURL) {
+		r.AddCookie(ck)
+	}
+	return r
 }
 
 // notifyReader closes reading at the first Read.
@@ -136,7 +153,7 @@ func TestUnfinishedRequestsHoldNoAttempt(t *testing.T) {
 	h := newHarness(t, func(c *config.Config) { c.MaxFailedAttempts, c.MaxServerFailures = 2, 2 })
 	secret := h.setup()
 	for i := 0; i < 5; i++ {
-		finish := h.heldRequest("/api/login")
+		finish := h.heldRequest(h.client(), "POST", "/api/login", "application/json")
 		defer finish("not JSON")
 	}
 	c := h.client()
@@ -146,7 +163,7 @@ func TestUnfinishedRequestsHoldNoAttempt(t *testing.T) {
 // A PIN request held open until setup ends finds no PIN to match.
 func TestSetupPINAfterSetup(t *testing.T) {
 	h := newHarness(t, nil)
-	finish := h.heldRequest("/api/setup/pin")
+	finish := h.heldRequest(h.client(), "POST", "/api/setup/pin", "application/json")
 	h.setup()
 	if w := finish(`{"pin":""}`); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "Setup is already complete.") {
 		t.Fatalf("HTTP %d: %s", w.Code, w.Body)
@@ -164,16 +181,7 @@ func TestAlertSurvivesDisconnect(t *testing.T) {
 		disconnect()
 		return false
 	}
-	r := httptest.NewRequest("POST", "/api/admin/login", strings.NewReader(`{"password":"guess"}`)).WithContext(ctx)
-	r.Header.Set("Content-Type", "application/json")
-	r.Header.Set("X-CSRF-Token", admin.csrf)
-	serverURL, err := url.Parse(h.ts.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, c := range admin.http.Jar.Cookies(serverURL) {
-		r.AddCookie(c)
-	}
+	r := admin.request("POST", "/api/admin/login", strings.NewReader(`{"password":"guess"}`)).WithContext(ctx)
 	go func() {
 		defer close(answered)
 		h.srv.Handler().ServeHTTP(httptest.NewRecorder(), r)

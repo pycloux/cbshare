@@ -62,13 +62,13 @@ func TestBinaryEndToEnd(t *testing.T) {
 	admin.post(t, "/api/setup/confirm", nil, 200, nil)
 
 	// The admin signs in, unlocks admin tools and adds alice.
-	admin.signIn(t, enr.Secret, "admin")
+	admin.signIn(t, enr.Secret, "admin", time.Now())
 	admin.post(t, "/api/admin/login", map[string]string{"password": "correct horse"}, 200, nil)
 	var created struct{ Enrollment struct{ Secret string } }
 	admin.post(t, "/api/admin/users", map[string]string{"name": "alice"}, 201, &created)
 
 	alice := newClient(t, base)
-	alice.signIn(t, created.Enrollment.Secret, "alice")
+	alice.signIn(t, created.Enrollment.Secret, "alice", time.Now())
 	alice.post(t, "/api/messages", map[string]string{"text": "survives restarts"}, 201, nil)
 	p.kill()
 
@@ -93,7 +93,7 @@ func TestBinaryEndToEnd(t *testing.T) {
 	}
 	mustAccept(t, port)
 	alice = newClient(t, base)
-	alice.signIn(t, created.Enrollment.Secret, "alice")
+	alice.signIn(t, created.Enrollment.Secret, "alice", time.Now().Add(30*time.Second))
 	var list struct {
 		Messages []struct{ Author, Body string }
 	}
@@ -244,9 +244,11 @@ func (c *client) do(t *testing.T, req *http.Request, status int, out any) {
 	}
 }
 
-func (c *client) signIn(t *testing.T, secret, username string) {
+// signIn signs in with the code of time at: no code is accepted twice, even
+// after a restart, so a second sign-in needs the next one.
+func (c *client) signIn(t *testing.T, secret, username string, at time.Time) {
 	t.Helper()
-	code, err := auth.Code(secret, time.Now())
+	code, err := auth.Code(secret, at)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"image/png"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/pquerna/otp"
@@ -68,7 +67,8 @@ func ValidateCode(code, secret string, t time.Time) bool {
 }
 
 // ValidateCodeStep checks code like ValidateCode and also returns the
-// 30-second time step it belongs to, which the replay guard records.
+// 30-second time step it belongs to, which the store records so
+// that no code is used twice (store.RecordLogin).
 // Every step in the tolerance window is checked, whatever matches, so the
 // time taken does not depend on which one matched.
 func ValidateCodeStep(code, secret string, t time.Time) (step int64, ok bool) {
@@ -88,40 +88,6 @@ func ValidateCodeStep(code, secret string, t time.Time) (step int64, ok bool) {
 		}
 	}
 	return step, ok
-}
-
-// ReplayGuard refuses a one-time code that was already used: someone who
-// sees a code being typed could otherwise reuse it during the 90 seconds
-// it stays valid. It remembers, per user, the latest time step a code was
-// accepted for, and accepts only later steps. It lives in memory: after a
-// restart nobody is signed in, and codes from before are seconds old.
-type ReplayGuard struct {
-	mu   sync.Mutex
-	last map[int64]int64
-}
-
-// NewReplayGuard returns an empty guard.
-func NewReplayGuard() *ReplayGuard { return &ReplayGuard{last: map[int64]int64{}} }
-
-// Use records that user signed in with a code of time step step. It
-// returns false, recording nothing, when a code of that step or a later
-// one was already used.
-func (g *ReplayGuard) Use(user, step int64) bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if last, ok := g.last[user]; ok && step <= last {
-		return false
-	}
-	g.last[user] = step
-	return true
-}
-
-// Forget clears what the guard knows about user, when the user gets a new
-// secret or is deleted.
-func (g *ReplayGuard) Forget(user int64) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	delete(g.last, user)
 }
 
 // Code returns the current code for secret (used in tests).

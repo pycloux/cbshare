@@ -21,6 +21,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/pycloux/cbshare/internal/auth"
 	"github.com/pycloux/cbshare/internal/store"
 )
 
@@ -69,8 +70,13 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ss := sessionFrom(r)
+	ss, release, ok := s.holdSession(w, r)
+	if !ok {
+		return
+	}
+	defer release()
 	m, err := s.store.AddMessage(r.Context(), store.KindText, ss.UserID, ss.Username, text, s.cfg.MaxMessages)
+	release()
 	if err != nil {
 		s.internalError(w, err)
 		return
@@ -143,8 +149,13 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ss := sessionFrom(r)
+	ss, release, ok := s.holdSession(w, r)
+	if !ok {
+		return
+	}
+	defer release()
 	m, err := s.store.AddFileMessage(r.Context(), ss.UserID, ss.Username, caption, *file, s.cfg.MaxMessages)
+	release()
 	if err != nil {
 		s.internalError(w, err)
 		return
@@ -173,14 +184,19 @@ func (s *Server) tooLarge(w http.ResponseWriter, maxSize int64) {
 // PUT /api/messages/{id} {text} — replace a message's text (or a file's
 // caption). The message is marked as edited.
 func (s *Server) handleEditMessage(w http.ResponseWriter, r *http.Request) {
-	m, ok := s.loadOwnMessage(w, r, false)
-	if !ok {
-		return
-	}
 	var req struct {
 		Text string `json:"text"`
 	}
 	if !readJSON(w, r, &req) {
+		return
+	}
+	ss, release, ok := s.holdSession(w, r)
+	if !ok {
+		return
+	}
+	defer release()
+	m, ok := s.loadOwnMessage(w, r, ss, false)
+	if !ok {
 		return
 	}
 	text, ok := s.checkText(w, req.Text, m.Kind == store.KindFile)
@@ -188,36 +204,42 @@ func (s *Server) handleEditMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	updated, err := s.store.EditMessage(r.Context(), m.ID, text)
+	release()
 	if err != nil {
 		s.storeError(w, err)
 		return
 	}
 	s.changed()
-	ss := sessionFrom(r)
 	s.log.Printf("[chat] %q edited message #%d%s", ss.Username, m.ID, adminSuffix(ss.Admin, m.UserID != ss.UserID))
 	writeJSON(w, http.StatusOK, updated)
 }
 
 // DELETE /api/messages/{id} — delete a message; its file goes with it.
 func (s *Server) handleDeleteMessage(w http.ResponseWriter, r *http.Request) {
-	m, ok := s.loadOwnMessage(w, r, true)
+	ss, release, ok := s.holdSession(w, r)
 	if !ok {
 		return
 	}
-	if err := s.store.DeleteMessage(r.Context(), m.ID); err != nil {
+	defer release()
+	m, ok := s.loadOwnMessage(w, r, ss, true)
+	if !ok {
+		return
+	}
+	err := s.store.DeleteMessage(r.Context(), m.ID)
+	release()
+	if err != nil {
 		s.storeError(w, err)
 		return
 	}
 	s.changed()
-	ss := sessionFrom(r)
 	s.log.Printf("[chat] %q deleted message #%d%s", ss.Username, m.ID, adminSuffix(ss.Admin, m.UserID != ss.UserID))
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-// loadOwnMessage loads the message named in the path and checks that the
-// session may change it: its author (same user id) or the admin. System
+// loadOwnMessage loads the message named in the path and checks that
+// session ss may change it: its author (same user id) or the admin. System
 // messages can only be deleted, by the admin.
-func (s *Server) loadOwnMessage(w http.ResponseWriter, r *http.Request, deleting bool) (store.Message, bool) {
+func (s *Server) loadOwnMessage(w http.ResponseWriter, r *http.Request, ss auth.Session, deleting bool) (store.Message, bool) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "not_found", "This message no longer exists.")
@@ -228,7 +250,6 @@ func (s *Server) loadOwnMessage(w http.ResponseWriter, r *http.Request, deleting
 		s.storeError(w, err)
 		return store.Message{}, false
 	}
-	ss := sessionFrom(r)
 	switch {
 	case m.Kind == store.KindSystem && !deleting:
 		writeError(w, http.StatusForbidden, "forbidden", "System messages cannot be edited.")

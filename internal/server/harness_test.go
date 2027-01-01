@@ -12,8 +12,8 @@ package server
 //	alice.expect(alice.do("POST", "/api/messages", body), 201)
 //
 // The server's clock (srv.now) is the harness clock: every sign-in moves it
-// 30 seconds ahead, so that each one uses a code of a new time step and the
-// replay guard accepts it. h.advance moves it further, e.g. past the 24-hour
+// 30 seconds ahead, so that each one uses a code of a new time step, since
+// no code is accepted twice. h.advance moves it further, e.g. past the 24-hour
 // enrolment window.
 //
 // The test files mirror the code: auth_test.go, chat_test.go,
@@ -86,7 +86,7 @@ func (h *harness) advance(d time.Duration) {
 }
 
 // code returns a code for secret in a fresh time step, moving the clock
-// ahead 30 seconds first so that the replay guard accepts it.
+// ahead 30 seconds first so that the code has not been used yet.
 func (h *harness) code(secret string) string {
 	h.t.Helper()
 	h.advance(30 * time.Second)

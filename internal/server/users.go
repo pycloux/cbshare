@@ -80,10 +80,16 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, err)
 		return
 	}
+	ctx, release, ok := s.holdAdmin(w, r)
+	if !ok {
+		return
+	}
+	defer release()
 	now := s.now()
-	u, err := s.store.CreateUser(r.Context(), store.NewUser{
+	u, err := s.store.CreateUser(ctx, store.NewUser{
 		Name: name, Status: store.StatusPending, Secret: enr.Secret, EnrolExpiresAt: now.Add(firstSignInWindow),
 	}, s.cfg.MaxUsers, now)
+	release()
 	switch {
 	case errors.Is(err, store.ErrNameTaken):
 		writeError(w, http.StatusConflict, "name_taken", fmt.Sprintf("There is already a user named %q.", name))
@@ -127,27 +133,43 @@ func (s *Server) regularUser(w http.ResponseWriter, r *http.Request) (store.User
 	return u, true
 }
 
+// changeUser runs change on the user named in the path, then ends the
+// user's sessions, as one step: see accessMu. It returns the user as they
+// were before, and how many sessions ended. If ok is false, it has already
+// answered the request.
+func (s *Server) changeUser(w http.ResponseWriter, r *http.Request, change func(context.Context, store.User) error) (u store.User, ended int, ok bool) {
+	ctx, release, ok := s.holdAdmin(w, r)
+	if !ok {
+		return store.User{}, 0, false
+	}
+	defer release()
+	if u, ok = s.regularUser(w, r); !ok {
+		return store.User{}, 0, false
+	}
+	if err := change(ctx, u); err != nil {
+		release()
+		s.storeUserError(w, err)
+		return store.User{}, 0, false
+	}
+	return u, s.sessions.EndUser(u.ID), true
+}
+
 // POST /api/admin/users/{id}/qr — give a user a new QR code. The old one
 // stops working at once and the user's sessions end; the new one waits for
 // a first sign-in, like a new user's.
 func (s *Server) handleUserQR(w http.ResponseWriter, r *http.Request) {
-	u, ok := s.regularUser(w, r)
+	var enr auth.Enrollment
+	u, n, ok := s.changeUser(w, r, func(ctx context.Context, u store.User) (err error) {
+		if enr, err = auth.NewEnrollment(s.accountLabel(u.Name)); err != nil {
+			return err
+		}
+		expires := s.now().Add(firstSignInWindow)
+		return s.store.SetUserSecret(ctx, u.ID, enr.Secret, &expires)
+	})
 	if !ok {
 		return
 	}
-	enr, err := auth.NewEnrollment(s.accountLabel(u.Name))
-	if err != nil {
-		s.internalError(w, err)
-		return
-	}
-	expires := s.now().Add(firstSignInWindow)
-	if err := s.store.SetUserSecret(r.Context(), u.ID, enr.Secret, &expires); err != nil {
-		s.storeUserError(w, err)
-		return
-	}
-	s.replay.Forget(u.ID)
-	n := s.sessions.EndUser(u.ID)
-	u, err = s.store.UserByID(r.Context(), u.ID)
+	u, err := s.store.UserByID(r.Context(), u.ID)
 	if err != nil {
 		s.storeUserError(w, err)
 		return
@@ -161,15 +183,12 @@ func (s *Server) handleUserQR(w http.ResponseWriter, r *http.Request) {
 // POST /api/admin/users/{id}/revoke — withdraw a user's access. Their
 // secret is erased and their sessions end; a new QR code restores access.
 func (s *Server) handleRevokeUser(w http.ResponseWriter, r *http.Request) {
-	u, ok := s.regularUser(w, r)
+	u, n, ok := s.changeUser(w, r, func(ctx context.Context, u store.User) error {
+		return s.store.RevokeUser(ctx, u.ID)
+	})
 	if !ok {
 		return
 	}
-	if err := s.store.RevokeUser(r.Context(), u.ID); err != nil {
-		s.storeUserError(w, err)
-		return
-	}
-	n := s.sessions.EndUser(u.ID)
 	u, err := s.store.UserByID(r.Context(), u.ID)
 	if err != nil {
 		s.storeUserError(w, err)
@@ -184,18 +203,12 @@ func (s *Server) handleRevokeUser(w http.ResponseWriter, r *http.Request) {
 // DELETE /api/admin/users/{id} — delete a user. Their messages stay,
 // marked as from a deleted user, and their name can be used again.
 func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
-	u, ok := s.regularUser(w, r)
+	u, n, ok := s.changeUser(w, r, func(ctx context.Context, u store.User) error {
+		return s.store.DeleteUser(ctx, u.ID)
+	})
 	if !ok {
 		return
 	}
-	// End the sessions first, so that no request of the user runs against
-	// a deleted account.
-	n := s.sessions.EndUser(u.ID)
-	if err := s.store.DeleteUser(r.Context(), u.ID); err != nil {
-		s.storeUserError(w, err)
-		return
-	}
-	s.replay.Forget(u.ID)
 	ss := sessionFrom(r)
 	s.log.Printf("[users] %q deleted user %q; %d session(s) signed out", ss.Username, u.Name, n)
 	s.systemMessage(r.Context(), fmt.Sprintf("The admin removed %s.", u.Name))

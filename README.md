@@ -97,7 +97,7 @@ If the key is lost, the database cannot be decrypted: delete the file and start 
 
 ## Building from source
 
-Requires Go 1.26.0 or later.
+Requires Go 1.26.12 or later.
 
 ```sh
 make build        # ./cbshare

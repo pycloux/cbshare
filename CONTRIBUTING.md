@@ -24,6 +24,7 @@ CI runs the Go tests on Linux and Windows and the P1 external tests in Chromium 
 - **Every change to the chat calls `s.changed()`** in `internal/server`; otherwise other browsers don't see it until their next unrelated refresh.
 - **Test cases and the manual plan.** A new test of the plan gets `@pytest.mark.case("ID")` and the case becomes `automated` in `tests/e2e/cases.yaml`. Anything left to a person (`manual`, `suite`, or a `manual_part`) is described in [tests/manual-plan.md](tests/manual-plan.md); `test_consistency.py` fails if the two disagree.
 - **Test hooks.** Code in files with `//go:build testhooks` exists only in test builds. Release builds must never need it.
+- **The `go` line of `go.mod`** is the exact Go version the releases are built with, and Dependabot doesn't raise it. When the **Known vulnerabilities** check of CI fails on the standard library, set it to the version the check names, here and in `README.md` and `docs/installation.md`.
 - **Schema changes** need a migration: see the comment on `migrate` in `internal/store/store.go`.
 - **Visible interface changes**: run the **Screenshots** workflow (Actions tab) to regenerate `docs/images`.
 

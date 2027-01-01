@@ -44,8 +44,9 @@ type Config struct {
 	TLSKey  string `yaml:"tls_key"`
 
 	// Chat
-	MaxMessages   int `yaml:"max_messages"`
-	MaxFileSizeMB int `yaml:"max_file_size_mb"`
+	MaxMessages       int `yaml:"max_messages"`        // text and file messages
+	MaxSystemMessages int `yaml:"max_system_messages"` // alerts and notices, counted apart
+	MaxFileSizeMB     int `yaml:"max_file_size_mb"`
 
 	// Users: every account counts, the admin included
 	MaxUsers int `yaml:"max_users"`
@@ -57,6 +58,7 @@ type Config struct {
 	// Security
 	MaxFailedAttempts int           `yaml:"max_failed_attempts"`
 	LockoutDuration   time.Duration `yaml:"lockout_duration"`
+	MaxServerFailures int           `yaml:"max_server_failures"` // from all addresses together
 	SessionTimeout    time.Duration `yaml:"session_timeout"`
 	PINLength         int           `yaml:"pin_length"`
 }
@@ -76,12 +78,14 @@ func Default() Config {
 		Bind:              "",
 		Database:          "cbshare.db",
 		MaxMessages:       20,
+		MaxSystemMessages: 20,
 		MaxFileSizeMB:     20,
 		MaxUsers:          10,
 		Mode:              ModeSSE,
 		PollInterval:      3 * time.Second,
 		MaxFailedAttempts: 5,
 		LockoutDuration:   5 * time.Minute,
+		MaxServerFailures: 10,
 		SessionTimeout:    30 * time.Minute,
 		PINLength:         6,
 	}
@@ -105,6 +109,9 @@ func (c Config) Validate() error {
 	if c.MaxMessages < 1 {
 		errs = append(errs, "max_messages must be at least 1")
 	}
+	if c.MaxSystemMessages < 1 {
+		errs = append(errs, "max_system_messages must be at least 1")
+	}
 	if c.MaxFileSizeMB < 1 {
 		errs = append(errs, "max_file_size_mb must be at least 1")
 	}
@@ -119,6 +126,10 @@ func (c Config) Validate() error {
 	}
 	if c.MaxFailedAttempts < 1 {
 		errs = append(errs, "max_failed_attempts must be at least 1")
+	}
+	if c.MaxServerFailures < c.MaxFailedAttempts {
+		// Otherwise no address could ever reach its own lockout.
+		errs = append(errs, fmt.Sprintf("max_server_failures must be at least max_failed_attempts (%d)", c.MaxFailedAttempts))
 	}
 	if c.LockoutDuration <= 0 {
 		errs = append(errs, "lockout_duration must be positive")
@@ -174,13 +185,15 @@ func Parse(args []string, stderr io.Writer) (Config, Options, error) {
 	fs.StringVar(&fl.Database, "db", fl.Database, "path to the encrypted database file")
 	fs.StringVar(&fl.TLSCert, "tls-cert", fl.TLSCert, "PEM certificate file (default: self-signed)")
 	fs.StringVar(&fl.TLSKey, "tls-key", fl.TLSKey, "PEM private key file for --tls-cert")
-	fs.IntVar(&fl.MaxMessages, "max-messages", fl.MaxMessages, "number of messages kept in the chat")
+	fs.IntVar(&fl.MaxMessages, "max-messages", fl.MaxMessages, "number of text and file messages kept in the chat")
+	fs.IntVar(&fl.MaxSystemMessages, "max-system-messages", fl.MaxSystemMessages, "number of system messages (such as failed sign-in alerts) kept in the chat")
 	fs.IntVar(&fl.MaxFileSizeMB, "max-file-size", fl.MaxFileSizeMB, "maximum file size in MB")
 	fs.IntVar(&fl.MaxUsers, "max-users", fl.MaxUsers, "maximum number of user accounts, the admin included")
 	fs.StringVar(&fl.Mode, "mode", fl.Mode, `update mode: "sse" or "polling"`)
 	fs.DurationVar(&fl.PollInterval, "poll-interval", fl.PollInterval, "browser polling interval in polling mode")
 	fs.IntVar(&fl.MaxFailedAttempts, "max-attempts", fl.MaxFailedAttempts, "failed authentication attempts before an IP is locked out")
 	fs.DurationVar(&fl.LockoutDuration, "lockout", fl.LockoutDuration, "lockout duration after too many failed attempts")
+	fs.IntVar(&fl.MaxServerFailures, "max-server-failures", fl.MaxServerFailures, "failed authentication attempts from all IPs together before only one more is allowed per minute")
 	fs.DurationVar(&fl.SessionTimeout, "session-timeout", fl.SessionTimeout, "session inactivity timeout")
 	fs.IntVar(&fl.PINLength, "pin-length", fl.PINLength, "length of the setup PIN")
 
@@ -219,6 +232,8 @@ func Parse(args []string, stderr io.Writer) (Config, Options, error) {
 			cfg.TLSKey = fl.TLSKey
 		case "max-messages":
 			cfg.MaxMessages = fl.MaxMessages
+		case "max-system-messages":
+			cfg.MaxSystemMessages = fl.MaxSystemMessages
 		case "max-file-size":
 			cfg.MaxFileSizeMB = fl.MaxFileSizeMB
 		case "max-users":
@@ -231,6 +246,8 @@ func Parse(args []string, stderr io.Writer) (Config, Options, error) {
 			cfg.MaxFailedAttempts = fl.MaxFailedAttempts
 		case "lockout":
 			cfg.LockoutDuration = fl.LockoutDuration
+		case "max-server-failures":
+			cfg.MaxServerFailures = fl.MaxServerFailures
 		case "session-timeout":
 			cfg.SessionTimeout = fl.SessionTimeout
 		case "pin-length":
@@ -258,6 +275,7 @@ func (c Config) Describe() string {
 	fmt.Fprintf(&b, "  database            %s\n", c.Database)
 	fmt.Fprintf(&b, "  tls certificate     %s\n", tls)
 	fmt.Fprintf(&b, "  max messages        %d\n", c.MaxMessages)
+	fmt.Fprintf(&b, "  system messages     %d\n", c.MaxSystemMessages)
 	fmt.Fprintf(&b, "  max file size       %d MB\n", c.MaxFileSizeMB)
 	fmt.Fprintf(&b, "  max users           %d\n", c.MaxUsers)
 	fmt.Fprintf(&b, "  update mode         %s\n", c.Mode)
@@ -265,6 +283,7 @@ func (c Config) Describe() string {
 		fmt.Fprintf(&b, "  poll interval       %s\n", c.PollInterval)
 	}
 	fmt.Fprintf(&b, "  failed attempts     %d before a %s lockout\n", c.MaxFailedAttempts, c.LockoutDuration)
+	fmt.Fprintf(&b, "  server-wide limit   %d failed attempts, then 1 per minute\n", c.MaxServerFailures)
 	fmt.Fprintf(&b, "  session timeout     %s\n", c.SessionTimeout)
 	return b.String()
 }

@@ -125,16 +125,19 @@ func TestFiles(t *testing.T) {
 	bob.expect(bob.do("GET", fmt.Sprintf("/api/files/%d", fid), nil), 404)
 }
 
-func TestRetentionCountsSystemMessages(t *testing.T) {
-	h := newHarness(t, func(c *config.Config) { c.MaxMessages = 3; c.MaxFailedAttempts = 100 })
+func TestSystemMessagesNeverReplaceMessages(t *testing.T) {
+	h := newHarness(t, func(c *config.Config) { c.MaxMessages, c.MaxSystemMessages = 3, 2 })
 	h.setup()
 	c := h.login("alice")
 	for i := 0; i < 3; i++ {
 		c.expect(c.do("POST", "/api/messages", map[string]string{"text": fmt.Sprint("m", i)}), 201)
 	}
-	h.client().do("POST", "/api/login", map[string]string{"code": "000000"}) // system message
+	for i := 0; i < 4; i++ { // four alerts
+		h.client().do("POST", "/api/login", map[string]string{"code": "000000"})
+	}
 	list := messageList(c.expect(c.do("GET", "/api/messages", nil), 200))
-	if len(list) != 3 || list[0]["body"] != "m1" || list[2]["kind"] != "system" {
+	if len(list) != 5 || list[0]["body"] != "m0" || list[2]["body"] != "m2" ||
+		list[3]["kind"] != "system" || list[4]["kind"] != "system" {
 		t.Fatalf("retention: %v", list)
 	}
 }

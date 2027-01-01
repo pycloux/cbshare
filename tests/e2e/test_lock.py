@@ -10,7 +10,7 @@ import pytest
 from playwright.sync_api import expect
 
 from harness import fresh_code, wrong_code
-from ui import SYSTEM_MESSAGES, sign_in
+from ui import SYSTEM_MESSAGES, USER_MESSAGES, sign_in
 
 
 def login_body(username: str, code: str) -> dict:
@@ -84,7 +84,7 @@ def test_the_lockout_expires(make_ready):
 
 
 @pytest.mark.case("LOCK-04")
-def test_a_success_resets_the_count(ready):
+def test_a_success_clears_only_its_own_failures(ready):
     api = ready.api()
     ready.accounts.secret("anna")
     for _ in range(3):
@@ -93,6 +93,41 @@ def test_a_success_resets_the_count(ready):
     api.expect(api.post("/api/logout"), 200)
     r = api.post("/api/login", login_body("anna", wrong_code(ready.secret)))
     assert r.status == 401 and r.body["remaining"] == 4
+
+    # Guesses at another account stay counted when anna signs in again.
+    for left in (3, 2, 1):
+        r = api.post("/api/login", login_body("admin", wrong_code(ready.secret)))
+        assert r.status == 401 and r.body["remaining"] == left, r.body
+    api.login(ready.accounts, "anna")  # forgives anna's own failure only
+    api.expect(api.post("/api/logout"), 200)
+    r = api.post("/api/login", login_body("admin", wrong_code(ready.secret)))
+    assert r.status == 401 and r.body["remaining"] == 1, r.body
+    r = api.post("/api/login", login_body("admin", wrong_code(ready.secret)))
+    assert r.status == 429 and r.body["code"] == "locked"
+
+
+@pytest.mark.case("LOCK-07")
+def test_the_server_wide_limit(ready, client):
+    page = sign_in(client(), ready.url, ready.accounts, "anna")
+    watcher = ready.api("127.0.0.2").login(ready.accounts, "nas")
+    for i in range(10):  # a new address every 2 guesses: none is ever locked out
+        r = ready.api(f"127.0.1.{i // 2 + 1}").post("/api/login", login_body("admin", wrong_code(ready.secret)))
+        assert r.status == 401, r.body
+
+    # An address that never failed is refused, even with the right code.
+    r = ready.api("127.0.0.9").post("/api/login", login_body("admin", fresh_code(ready.secret)))
+    assert r.status == 429 and r.body["code"] == "server_limited", r.body
+    assert r.body["error"].startswith("Too many failed attempts on this server. Try again in ")
+    assert 0 < r.body["retryAfter"] <= 60
+
+    alerts = [m["body"] for m in watcher.messages() if m["body"].startswith("Failed sign-in attempt")]
+    assert len(alerts) == 10, alerts
+    assert alerts[-1].endswith("Too many failed attempts on this server: all sign-ins are paused for up to 1 minute.")
+    ready.server.wait_for(r"\[auth\] server-wide limit of 10 failed attempts reached")
+
+    # People who are signed in carry on.
+    watcher.post_text("still here")
+    expect(page.locator(USER_MESSAGES, has_text="still here")).to_have_count(1)
 
 
 @pytest.mark.case("LOCK-05")

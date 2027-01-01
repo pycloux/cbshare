@@ -4,11 +4,16 @@ import pytest
 from playwright.sync_api import expect
 
 from harness import ApiClient, totp_code
-from ui import MESSAGES, SYSTEM_MESSAGES, USER_MESSAGES, sign_in
+from ui import SYSTEM_MESSAGES, USER_MESSAGES, sign_in
 
 
 def wrong_code(secret):
     return "000000" if totp_code(secret) != "000000" else "111111"
+
+
+def user_messages(api) -> list[str]:
+    """The text of every message but the system ones, which are kept apart."""
+    return [m["body"] for m in api.messages() if m["kind"] != "system"]
 
 
 @pytest.mark.case("RET-01")
@@ -27,7 +32,7 @@ def test_only_the_latest_messages_are_kept(make_ready, client, limit):
     # The oldest message disappears for everyone, at once.
     expect(page.locator(USER_MESSAGES)).to_have_count(limit)
     expect(page.locator(USER_MESSAGES).first.locator("pre.msg-body")).to_have_text("2")
-    assert [m["body"] for m in api.messages()] == [str(i) for i in range(2, limit + 2)]
+    assert user_messages(api) == [str(i) for i in range(2, limit + 2)]
 
     page.reload()  # deleted on the server, not just hidden
     expect(page.locator(USER_MESSAGES)).to_have_count(limit)
@@ -52,39 +57,49 @@ def test_files_are_deleted_with_their_message(make_ready):
 
 
 @pytest.mark.case("RET-03")
-def test_system_messages_count_toward_the_limit(make_ready, client):
-    r = make_ready("--max-messages", "5")
+def test_system_messages_have_their_own_limit(make_ready, client):
+    r = make_ready("--max-messages", "5", "--max-system-messages", "2")
     api = r.api().login(r.accounts, "script")
     page = sign_in(client(), r.url, r.accounts, "watcher")
-    for i in range(1, 6):
+    up = api.upload("keep.txt", b"still here")
+    assert up.status == 201, up.body
+    for i in range(1, 5):
         api.post_text(str(i))
     expect(page.locator(USER_MESSAGES)).to_have_count(5)
 
-    stranger = r.api("127.0.0.3")
-    assert stranger.post("/api/login", {"code": wrong_code(r.secret)}).status == 401
+    for i in range(4):  # more alerts than system messages are kept
+        stranger = r.api(f"127.0.0.{i + 3}")
+        assert stranger.post("/api/login", {"code": wrong_code(r.secret)}).status == 401
 
-    expect(page.locator(SYSTEM_MESSAGES)).to_have_count(1)
-    expect(page.locator(MESSAGES)).to_have_count(5)
-    expect(page.locator(USER_MESSAGES).first.locator("pre.msg-body")).to_have_text("2")
-    kinds = [m["kind"] for m in api.messages()]
-    assert len(kinds) == 5 and kinds[-1] == "system"
+    # Only older alerts made room for them, in every browser.
+    expect(page.locator(SYSTEM_MESSAGES, has_text="127.0.0.6")).to_have_count(1)
+    expect(page.locator(SYSTEM_MESSAGES)).to_have_count(2)
+    expect(page.locator(USER_MESSAGES)).to_have_count(5)
+    assert api.get(f"/api/files/{up.body['file']['id']}").status == 200
+
+    # And messages don't push out the alerts.
+    for i in range(5, 11):
+        api.post_text(str(i))
+    bodies = [m["body"] for m in api.messages()]
+    assert len(bodies) == 7 and bodies[2:] == ["6", "7", "8", "9", "10"], bodies
+    assert all(b.startswith("Failed sign-in attempt") for b in bodies[:2]), bodies
 
 
 @pytest.mark.case("RET-04")
 def test_lowering_the_limit(make_ready, client):
     r = make_ready("--max-messages", "5")
     api = r.api().login(r.accounts, "script")
-    r.accounts.secret("watcher")  # created now: adding a user posts a system message
+    r.accounts.secret("watcher")
     for i in range(1, 6):
         api.post_text(str(i))
 
     r.server.restart("--max-messages", "3", same_port=True)
     api = ApiClient(r.server.base_url).login(r.accounts, "script")
-    assert len(api.messages()) == 5, "nothing is removed until the next message"
+    assert len(user_messages(api)) == 5, "nothing is removed until the next message"
     page = sign_in(client(), r.server.base_url, r.accounts, "watcher")
     expect(page.locator(USER_MESSAGES)).to_have_count(5)
     expect(page.locator("#hint")).to_contain_text("latest 3 messages")
 
     api.post_text("6")
     expect(page.locator(USER_MESSAGES)).to_have_count(3)
-    assert [m["body"] for m in api.messages()] == ["4", "5", "6"]
+    assert user_messages(api) == ["4", "5", "6"]

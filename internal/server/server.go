@@ -113,7 +113,7 @@ func New(cfg config.Config, st *store.Store, logger *log.Logger, version string)
 		version:  version,
 		mux:      http.NewServeMux(),
 		sessions: auth.NewSessions(cfg.SessionTimeout),
-		limiter:  auth.NewLimiter(cfg.MaxFailedAttempts, cfg.LockoutDuration),
+		limiter:  auth.NewLimiter(cfg.MaxFailedAttempts, cfg.LockoutDuration, cfg.MaxServerFailures),
 		hub:      newHub(),
 
 		hashSlots:      make(chan struct{}, maxConcurrentHashes),
@@ -280,11 +280,16 @@ func (s *Server) changed() {
 }
 
 // systemMessage posts a message from cbshare itself to the chat, such as a
-// failed sign-in alert. It counts toward the retention limit like any
-// other message. Failures are only logged: an alert that cannot be stored
-// must not break the request that triggered it.
+// failed sign-in alert. System messages have their own retention limit.
+// Failures are only logged: an alert that cannot be stored must not break
+// the request that triggered it.
+//
+// The message is posted even if ctx is cancelled: a client must not be able
+// to suppress the alert about its own failed attempt by disconnecting.
 func (s *Server) systemMessage(ctx context.Context, text string) {
-	if _, err := s.store.AddMessage(ctx, store.KindSystem, 0, store.SystemAuthor, text, s.cfg.MaxMessages); err != nil {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if _, err := s.store.AddMessage(ctx, store.KindSystem, 0, store.SystemAuthor, text, s.cfg.MaxSystemMessages); err != nil {
 		s.log.Printf("[chat] cannot post system message: %v", err)
 		return
 	}

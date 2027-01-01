@@ -61,6 +61,10 @@ SU-13:
   title: "Clean stop"
   priority: P2
   automation: automated
+SU-14:
+  title: "A short admin password is refused"
+  priority: P2
+  automation: automated
 NET-01:
   title: "Self-signed certificate and fingerprint"
   priority: P1
@@ -176,7 +180,7 @@ LOCK-03:
   priority: P1
   automation: automated
 LOCK-04:
-  title: "A success resets the count"
+  title: "A success clears only the failures of its own account"
   priority: P2
   automation: automated
 LOCK-05:
@@ -185,6 +189,10 @@ LOCK-05:
   automation: automated
 LOCK-06:
   title: "Alerts reach everyone and the console"
+  priority: P1
+  automation: automated
+LOCK-07:
+  title: "Too many failures from all addresses pause sign-ins for everyone"
   priority: P1
   automation: automated
 CHAT-01:
@@ -288,7 +296,7 @@ RET-02:
   priority: P1
   automation: automated
 RET-03:
-  title: "System messages count toward the limit"
+  title: "System messages have their own limit"
   priority: P2
   automation: automated
 RET-04:

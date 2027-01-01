@@ -11,6 +11,9 @@
 **`this database uses an old format with one authenticator code shared by everyone, which this version cannot open`**
 : The database comes from cpsync v0.2, the project cbshare grew out of, which used one authenticator code shared by everyone. cbshare uses a separate code for each user and does not convert those databases. Stop the server, delete the database file, and start again with `--password`. The old messages are lost, and everyone needs a new QR code from the admin.
 
+**`the admin password is too short: use at least 12 characters`**
+: The password given with `--password` is too easy to guess. No database was created; start again with a longer one.
+
 **`database not found ... (start with --password to create it)`**
 : The `--db` path doesn't point to an existing database. Check the path, or create a new database with `--password`.
 
@@ -57,9 +60,15 @@ Ask the admin for a new QR code (**Admin tools → Manage users → New QR code*
 
 Your IP address is locked out after 5 failures. Wait for the time shown (5 minutes by default) and try again. Everyone behind the same router, VPN address or reverse proxy shares the lockout; cbshare is meant to be reached directly, without a proxy (see [What is not protected](security.md#what-is-not-protected)).
 
+## "Too many failed attempts on this server"
+
+Attempts failed from several addresses, 10 in total by default, so sign-ins and admin unlocks are paused for everyone. Wait for the time shown, at most a minute, and try again. People who are already signed in can keep using the chat.
+
+If it keeps happening, someone may be guessing codes. The alerts in the chat and the server console show the addresses: find those machines and disconnect them from the network. If these are honest mistakes in a larger group, the admin can raise [`max_server_failures`](configuration.md#failed-attempts).
+
 ## "Too many attempts at once" or "The server is busy checking other passwords"
 
-Several sign-in or admin password attempts from your address are still being checked; their results count toward the lockout. Wait a second and try again. The busy message means other admin password checks are running: wait a few seconds.
+Several sign-in or admin password attempts are still being checked; their results count toward the limits. Wait a second and try again. The busy message means other admin password checks are running: wait a few seconds.
 
 ## New messages don't appear
 

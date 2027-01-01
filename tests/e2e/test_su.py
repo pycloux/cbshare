@@ -26,7 +26,8 @@ def test_first_start_creates_the_database(make_server):
     assert "DATABASE KEY" in out and srv.key and KEY_FORMAT.match(srv.key), out
     assert f"Restart with:  cbshare --key {srv.key}" in out
     for line in ("port ", "max messages        20", "max file size       20 MB", "update mode         sse",
-                 "failed attempts     5 before a 5m0s lockout", "session timeout     30m0s"):
+                 "system messages     20", "failed attempts     5 before a 5m0s lockout",
+                 "server-wide limit   10 failed attempts, then 1 per minute", "session timeout     30m0s"):
         assert line in out, f"missing {line!r} in the configuration"
     assert "Generated a new self-signed TLS certificate." in out
     assert srv.fingerprint, "fingerprint not printed"
@@ -159,10 +160,12 @@ def test_password_and_key_from_environment_variables(make_server):
 def test_flags_override_the_defaults(ready, client):
     srv = ready.server
     srv.restart("--max-messages", "5", "--max-file-size", "2", "--session-timeout", "10m",
-                "--lockout", "1m", "--max-attempts", "3", "--max-users", "4")
+                "--lockout", "1m", "--max-attempts", "3", "--max-users", "4",
+                "--max-system-messages", "6", "--max-server-failures", "8")
     out = srv.output
     for line in (f"port                {srv.port}", "max messages        5", "max file size       2 MB",
-                 "max users           4",
+                 "max users           4", "system messages     6",
+                 "server-wide limit   8 failed attempts, then 1 per minute",
                  "failed attempts     3 before a 1m0s lockout", "session timeout     10m0s"):
         assert line in out, f"missing {line!r}"
     page = sign_in(client(), srv.base_url, ready.accounts, "anna")
@@ -199,6 +202,7 @@ def test_invalid_configuration_is_rejected(make_server, scratch):
         ("--mode", "websocket"): 'mode must be "sse" or "polling"',
         ("--tls-cert", "cert.pem"): "tls_cert and tls_key must be set together",
         ("--port", "70000"): "port must be between 1 and 65535",
+        ("--max-server-failures", "4"): "max_server_failures must be at least max_failed_attempts (5)",
     }
     for args, message in cases.items():
         res = srv.run("--db", str(srv.db), *args, "--password", "x")
@@ -213,7 +217,7 @@ def test_help_and_version(make_server):
     res = srv.run("--help")
     assert res.returncode == 0
     for text in ("First start:  cbshare --password", "Restart:      cbshare --key", "-max-messages",
-                 "number of messages kept in the chat (default 20)", "-mode"):
+                 "number of text and file messages kept in the chat (default 20)", "-mode"):
         assert text in res.stderr, text
     res = srv.run("--version")
     assert res.returncode == 0 and re.fullmatch(r"cbshare \S+\n", res.stdout)
@@ -235,3 +239,12 @@ def test_clean_stop(ready, client):
     srv.start(key=srv.key, port=srv.port)  # same address: the pages reconnect by themselves
     for page in pages:
         expect_screen(page, "login", timeout=15_000)
+
+
+@pytest.mark.case("SU-14")
+def test_a_short_admin_password_is_refused(make_server):
+    srv = make_server()
+    res = srv.run("--db", str(srv.db), "--password", "elevenchars")
+    assert res.returncode != 0
+    assert "the admin password is too short: use at least 12 characters" in res.stderr
+    assert not srv.db.exists(), "no database may be created"

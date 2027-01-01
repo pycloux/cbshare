@@ -15,13 +15,15 @@ cbshare --key <key> --config cbshare.yaml --port 9443
 | `--db` | `database` | `cbshare.db` | Path of the encrypted database. |
 | `--tls-cert` | `tls_cert` | | Your own certificate (PEM). Requires `--tls-key`. |
 | `--tls-key` | `tls_key` | | Private key for `--tls-cert` (PEM). |
-| `--max-messages` | `max_messages` | `20` | Messages kept in the chat, system messages included. |
+| `--max-messages` | `max_messages` | `20` | Text and file messages kept in the chat. |
+| `--max-system-messages` | `max_system_messages` | `20` | System messages kept in the chat. |
 | `--max-file-size` | `max_file_size_mb` | `20` | Maximum file size, in MB. |
 | `--max-users` | `max_users` | `10` | User accounts, the admin included (1 to 100). |
 | `--mode` | `mode` | `sse` | `sse` for live updates, `polling` as a fallback. |
 | `--poll-interval` | `poll_interval` | `3s` | How often browsers check for news in polling mode. |
 | `--max-attempts` | `max_failed_attempts` | `5` | Failed attempts before an IP address is locked out. |
 | `--lockout` | `lockout_duration` | `5m` | How long a lockout lasts. |
+| `--max-server-failures` | `max_server_failures` | `10` | Failed attempts from all IP addresses together before sign-ins are limited for everyone. |
 | `--session-timeout` | `session_timeout` | `30m` | Sign-out after this much inactivity. |
 | `--pin-length` | `pin_length` | `6` | Length of the setup PIN (4 to 32). |
 
@@ -31,7 +33,7 @@ These options are only accepted on the command line:
 
 | Flag | Meaning |
 | --- | --- |
-| `--password` | Admin password. First start only: creates the database and prints the key. Or set `CBSHARE_PASSWORD`. |
+| `--password` | Admin password, at least 12 characters. First start only: creates the database and prints the key. Or set `CBSHARE_PASSWORD`. |
 | `--key` | Database key printed at first start, to restart the server. Or set `CBSHARE_KEY`. |
 | `--config` | YAML file to read. |
 | `--version` | Print the version and exit. |
@@ -50,6 +52,7 @@ database: /var/lib/cbshare/cbshare.db
 # tls_key: /etc/cbshare/key.pem
 
 max_messages: 20
+max_system_messages: 20
 max_file_size_mb: 20
 
 max_users: 10
@@ -59,6 +62,7 @@ poll_interval: 3s
 
 max_failed_attempts: 5
 lockout_duration: 5m
+max_server_failures: 10
 session_timeout: 30m
 pin_length: 6
 ```
@@ -91,9 +95,17 @@ Some proxies, antivirus products and corporate network devices hold back streame
 
 ## Retention and limits
 
-`max_messages` caps the conversation. When a message beyond the limit arrives, the oldest message is deleted, with its file. System messages, such as failed sign-in alerts, count toward the limit.
+`max_messages` caps the conversation. When a message beyond the limit arrives, the oldest message is deleted, with its file.
+
+`max_system_messages` does the same for system messages, such as failed sign-in alerts. The two limits are separate: alerts never push out messages or files.
 
 `max_file_size_mb` caps each file. Text messages are limited to 256 KB regardless; larger text should be shared as a file.
+
+## Failed attempts
+
+`max_failed_attempts` and `lockout_duration` apply to each IP address.
+
+`max_server_failures` applies to the whole server, to stop someone who guesses from many addresses. Once that many attempts have failed, sign-ins and admin unlocks are paused for everyone, with the right code too; one more failed attempt is then allowed each minute. People who are already signed in are not affected. A higher value tolerates more mistakes at once, but gives an attacker more guesses. It cannot be lower than `max_failed_attempts`.
 
 ## Users
 

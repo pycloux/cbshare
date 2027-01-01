@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -11,145 +12,172 @@ type clock struct{ t time.Time }
 func (c *clock) now() time.Time          { return c.t }
 func (c *clock) advance(d time.Duration) { c.t = c.t.Add(d) }
 
-// fail runs one failed attempt for ip, as a handler does.
-func fail(t *testing.T, l *Limiter, ip string) (locked bool, remaining int) {
+// fail runs one failed attempt by ip on target, as a handler does.
+func fail(t *testing.T, l *Limiter, ip, target string) Failure {
 	t.Helper()
-	a, _, ok := l.Begin(ip)
-	if !ok {
-		t.Fatalf("Begin(%q) refused", ip)
+	a, _, why := l.Begin(ip, target)
+	if why != Allowed {
+		t.Fatalf("Begin(%q, %q) refused: %v", ip, target, why)
 	}
 	return a.Fail()
 }
 
-// succeed runs one successful attempt for ip.
-func succeed(t *testing.T, l *Limiter, ip string) {
+// succeed runs one successful attempt by ip on target.
+func succeed(t *testing.T, l *Limiter, ip, target string) {
 	t.Helper()
-	a, _, ok := l.Begin(ip)
-	if !ok {
-		t.Fatalf("Begin(%q) refused", ip)
+	a, _, why := l.Begin(ip, target)
+	if why != Allowed {
+		t.Fatalf("Begin(%q, %q) refused: %v", ip, target, why)
 	}
 	a.Succeed()
 }
 
+// check returns what a new attempt by ip would get, without making one.
+func check(l *Limiter, ip string) (Reason, time.Duration) {
+	a, wait, why := l.Begin(ip, "x")
+	a.Cancel()
+	return why, wait
+}
+
+// many is a server-wide limit that tests of the lockout never reach.
+const many = 1000
+
 func TestLimiterLocksAfterMaxFailures(t *testing.T) {
 	c := &clock{t: time.Unix(1_000_000, 0)}
-	l := NewLimiter(5, 5*time.Minute)
+	l := NewLimiter(5, 5*time.Minute, many)
 	l.now = c.now
 
 	for i := 1; i <= 4; i++ {
-		locked, remaining := fail(t, l, "10.0.0.1")
-		if locked || remaining != 5-i {
-			t.Fatalf("attempt %d: locked=%v remaining=%d", i, locked, remaining)
+		if f := fail(t, l, "10.0.0.1", "x"); f.Locked || f.Remaining != 5-i {
+			t.Fatalf("attempt %d: %+v", i, f)
 		}
 	}
-	if locked, _ := fail(t, l, "10.0.0.1"); !locked {
+	if f := fail(t, l, "10.0.0.1", "x"); !f.Locked {
 		t.Fatal("5th failure must lock the IP")
 	}
-	if locked, rem := l.Locked("10.0.0.1"); !locked || rem != 5*time.Minute {
-		t.Fatalf("Locked = %v, %v", locked, rem)
+	if why, wait := check(l, "10.0.0.1"); why != Locked || wait != 5*time.Minute {
+		t.Fatalf("Begin = %v, %v; want a lockout of 5 minutes", why, wait)
 	}
-	if locked, _ := l.Locked("10.0.0.2"); locked {
+	if why, _ := check(l, "10.0.0.2"); why != Allowed {
 		t.Fatal("other IPs must not be affected")
 	}
 	c.advance(5*time.Minute + time.Second)
-	if locked, _ := l.Locked("10.0.0.1"); locked {
-		t.Fatal("lockout must expire")
-	}
-	if _, remaining := fail(t, l, "10.0.0.1"); remaining != 4 {
-		t.Fatalf("counter must restart after a lockout, remaining=%d", remaining)
+	if f := fail(t, l, "10.0.0.1", "x"); f.Remaining != 4 {
+		t.Fatalf("the lockout must expire and the counter restart: %+v", f)
 	}
 }
 
-func TestLimiterSuccessResets(t *testing.T) {
-	l := NewLimiter(3, time.Minute)
-	fail(t, l, "a")
-	fail(t, l, "a")
-	succeed(t, l, "a")
-	if _, remaining := fail(t, l, "a"); remaining != 2 {
-		t.Fatalf("remaining=%d", remaining)
+// A success forgives the mistakes made on the same account...
+func TestLimiterSuccessClearsItsTarget(t *testing.T) {
+	l := NewLimiter(3, time.Minute, many)
+	fail(t, l, "a", "alice")
+	fail(t, l, "a", "alice")
+	succeed(t, l, "a", "alice")
+	if f := fail(t, l, "a", "alice"); f.Remaining != 2 {
+		t.Fatalf("remaining=%d, want 2", f.Remaining)
+	}
+}
+
+// ...but not the guesses made on another one: signing in to one's own
+// account between guesses must not put off the lockout.
+func TestLimiterSuccessKeepsOtherFailures(t *testing.T) {
+	l := NewLimiter(5, time.Minute, many)
+	for i := 0; i < 4; i++ {
+		fail(t, l, "a", "admin")
+		succeed(t, l, "a", "mallory")
+	}
+	if f := fail(t, l, "a", "admin"); !f.Locked {
+		t.Fatalf("the 5th guess must lock the address: %+v", f)
+	}
+}
+
+// Failures on different targets add up to one lockout.
+func TestLimiterAddsUpTargets(t *testing.T) {
+	l := NewLimiter(3, time.Minute, many)
+	fail(t, l, "a", "alice")
+	fail(t, l, "a", "bob")
+	if f := fail(t, l, "a", "carol"); !f.Locked {
+		t.Fatalf("3 failures on 3 accounts must lock the address: %+v", f)
 	}
 }
 
 func TestLimiterReservesParallelAttempts(t *testing.T) {
-	l := NewLimiter(5, 5*time.Minute)
+	l := NewLimiter(5, 5*time.Minute, many)
 
 	// Ten requests arrive at once: only five may be checked.
 	var running []*Attempt
 	for i := 0; i < 10; i++ {
-		a, retry, ok := l.Begin("10.0.0.1")
-		if ok {
+		a, retry, why := l.Begin("10.0.0.1", "x")
+		if why == Allowed {
 			running = append(running, a)
-		} else if retry != BusyRetry {
-			t.Fatalf("a busy refusal should ask to retry after %s, got %s", BusyRetry, retry)
+		} else if why != Busy || retry != BusyRetry {
+			t.Fatalf("Begin = %v, %v; want busy, retry after %s", why, retry, BusyRetry)
 		}
 	}
 	if len(running) != 5 {
 		t.Fatalf("%d attempts allowed in parallel, want 5", len(running))
 	}
-	if locked, _ := l.Locked("10.0.0.1"); locked {
-		t.Fatal("refusing extra attempts is not a lockout")
-	}
-	if _, _, ok := l.Begin("10.0.0.2"); !ok {
+	if why, _ := check(l, "10.0.0.2"); why != Allowed {
 		t.Fatal("other IPs must not be affected")
 	}
 
 	// They all fail: the last one locks the address, nothing else runs.
 	locked := false
 	for _, a := range running {
-		locked, _ = a.Fail()
+		locked = a.Fail().Locked
 	}
 	if !locked {
 		t.Fatal("five failures must lock the address")
 	}
-	if _, _, ok := l.Begin("10.0.0.1"); ok {
+	if why, _ := check(l, "10.0.0.1"); why != Locked {
 		t.Fatal("no attempt may start while locked")
 	}
 }
 
 func TestLimiterCancelDoesNotCount(t *testing.T) {
-	l := NewLimiter(2, time.Minute)
+	l := NewLimiter(2, time.Minute, 2)
 	for i := 0; i < 10; i++ {
-		a, _, ok := l.Begin("a")
-		if !ok {
+		a, _, why := l.Begin("a", "x")
+		if why != Allowed {
 			t.Fatalf("cancelled attempts must free their place (round %d)", i)
 		}
 		a.Cancel()
 		a.Cancel() // twice is harmless
 	}
-	a, _, _ := l.Begin("a")
+	a, _, _ := l.Begin("a", "x")
 	a.Fail()
 	a.Cancel() // after settling: no effect
-	if _, remaining := fail(t, l, "a"); remaining != 0 {
-		t.Fatalf("remaining=%d, want 0 (2 failures, Cancel must not undo one)", remaining)
+	if f := fail(t, l, "a", "x"); !f.Locked {
+		t.Fatalf("2 failures must lock, Cancel must not undo one: %+v", f)
 	}
 }
 
 func TestLimiterRunningAttemptHoldsItsPlace(t *testing.T) {
-	l := NewLimiter(3, time.Minute)
-	slow, _, _ := l.Begin("a") // e.g. a correct password still being checked
-	fail(t, l, "a")
-	fail(t, l, "a")
+	l := NewLimiter(3, time.Minute, many)
+	slow, _, _ := l.Begin("a", "x") // e.g. a correct password still being checked
+	fail(t, l, "a", "x")
+	fail(t, l, "a", "x")
 	// 2 failures + 1 running = the limit: nothing else may start.
-	if _, retry, ok := l.Begin("a"); ok || retry != BusyRetry {
-		t.Fatalf("Begin = %v, %v; want a busy refusal", ok, retry)
+	if why, retry := check(l, "a"); why != Busy || retry != BusyRetry {
+		t.Fatalf("Begin = %v, %v; want a busy refusal", why, retry)
 	}
 	slow.Succeed() // clears the failures
-	if _, remaining := fail(t, l, "a"); remaining != 2 {
-		t.Fatalf("remaining=%d, want 2 after the success", remaining)
+	if f := fail(t, l, "a", "x"); f.Remaining != 2 {
+		t.Fatalf("remaining=%d, want 2 after the success", f.Remaining)
 	}
 }
 
 func TestLimiterPruneKeepsRunningAttempts(t *testing.T) {
 	c := &clock{t: time.Unix(1_000_000, 0)}
-	l := NewLimiter(2, time.Minute)
+	l := NewLimiter(2, time.Minute, many)
 	l.now = c.now
-	a, _, _ := l.Begin("a")
+	a, _, _ := l.Begin("a", "x")
 	c.advance(time.Hour)
 	l.Prune()
-	if locked, _ := a.Fail(); locked {
+	if a.Fail().Locked {
 		t.Fatal("one failure must not lock")
 	}
-	if _, remaining := fail(t, l, "a"); remaining != 0 {
+	if f := fail(t, l, "a", "x"); !f.Locked {
 		t.Fatal("the running attempt must have been kept by Prune")
 	}
 	c.advance(time.Hour)
@@ -159,6 +187,97 @@ func TestLimiterPruneKeepsRunningAttempts(t *testing.T) {
 	l.mu.Unlock()
 	if n != 0 {
 		t.Fatalf("Prune kept %d entries", n)
+	}
+}
+
+// However many addresses an attacker has, only serverMax guesses are
+// checked at once, then one per ServerRefill.
+func TestLimiterServerWideLimit(t *testing.T) {
+	c := &clock{t: time.Unix(1_000_000, 0)}
+	l := NewLimiter(5, 5*time.Minute, 10)
+	l.now = c.now
+
+	// guess makes each of 250 addresses try until it is refused.
+	guess := func() (checked, reached int) {
+		for ip := 0; ip < 250; ip++ {
+			for {
+				a, _, why := l.Begin(fmt.Sprint("10.0.0.", ip), "admin")
+				if why != Allowed {
+					break
+				}
+				checked++
+				if a.Fail().ServerLimited {
+					reached++
+				}
+			}
+		}
+		return checked, reached
+	}
+	if checked, reached := guess(); checked != 10 || reached != 1 {
+		t.Fatalf("%d guesses checked (limit reported %d times), want 10 and 1", checked, reached)
+	}
+	if why, wait := check(l, "192.168.1.1"); why != ServerLimited || wait != ServerRefill {
+		t.Fatalf("Begin = %v, %v; want the server-wide limit for %s", why, wait, ServerRefill)
+	}
+	c.advance(ServerRefill - time.Second)
+	if why, wait := check(l, "192.168.1.1"); why != ServerLimited || wait != time.Second {
+		t.Fatalf("Begin = %v, %v; want the server-wide limit for 1s", why, wait)
+	}
+	total := 0
+	c.advance(time.Second)
+	for i := 0; i < 60; i++ {
+		n, _ := guess()
+		total += n
+		c.advance(ServerRefill)
+	}
+	if total != 60 {
+		t.Fatalf("%d guesses checked in an hour, want 60", total)
+	}
+	// Left alone, the server allows serverMax failures again, not more.
+	c.advance(24 * time.Hour)
+	if checked, _ := guess(); checked != 10 {
+		t.Fatalf("%d guesses checked after a quiet day, want 10", checked)
+	}
+}
+
+// Successes cost nothing, and do not give failures back either.
+func TestLimiterServerWideLimitIgnoresSuccesses(t *testing.T) {
+	l := NewLimiter(2, time.Minute, 3)
+	fail(t, l, "a", "alice")
+	fail(t, l, "b", "bob")
+	for i := 0; i < 20; i++ {
+		succeed(t, l, "c", "carol")
+		succeed(t, l, "a", "alice")
+	}
+	if f := fail(t, l, "c", "carol"); !f.ServerLimited {
+		t.Fatalf("the 3rd failure must reach the limit: %+v", f)
+	}
+}
+
+// Attempts in progress count: parallel guesses from many addresses cannot
+// get past the server-wide limit.
+func TestLimiterServerWideLimitParallel(t *testing.T) {
+	l := NewLimiter(5, time.Minute, 10)
+	var running []*Attempt
+	for ip := 0; ip < 50; ip++ {
+		if a, _, why := l.Begin(fmt.Sprint(ip), "x"); why == Allowed {
+			running = append(running, a)
+		} else if why != Busy {
+			t.Fatalf("refused with %v, want busy", why)
+		}
+	}
+	if len(running) != 10 {
+		t.Fatalf("%d attempts run in parallel, want 10", len(running))
+	}
+	for _, a := range running {
+		a.Cancel()
+	}
+	if why, _ := check(l, "new"); why != Allowed {
+		t.Fatal("cancelled attempts must free their place")
+	}
+	// Refused addresses must not fill the memory.
+	if n := len(l.entries); n > 11 {
+		t.Fatalf("%d addresses remembered", n)
 	}
 }
 

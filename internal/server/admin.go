@@ -49,17 +49,17 @@ func (s *Server) handleAdminLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := clientIP(r)
-	attempt, ok := s.beginAttempt(w, r)
-	if !ok {
-		return
-	}
-	defer attempt.Cancel() // no-op once the attempt is settled
 	var req struct {
 		Password string `json:"password"`
 	}
 	if !readJSON(w, r, &req) {
 		return
 	}
+	attempt, ok := s.beginAttempt(w, r, targetAdminPassword)
+	if !ok {
+		return
+	}
+	defer attempt.Cancel() // no-op once the attempt is settled
 	// Only the Argon2id hash of the password is stored (see firstStart in
 	// cmd/cbshare). A failure here counts toward the lockout like a wrong
 	// one-time code, because it is the same kind of guessing.

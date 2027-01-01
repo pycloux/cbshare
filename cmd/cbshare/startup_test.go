@@ -49,7 +49,7 @@ func assertNoDatabase(t *testing.T, cfg config.Config) {
 func TestFirstStartInterruptedBeforeCreate(t *testing.T) {
 	cfg := firstStartConfig(t)
 	ctx := &cancelAfter{Context: context.Background(), n: 1}
-	if _, err := firstStart(ctx, cfg, "pw"); !errors.Is(err, errInterrupted) {
+	if _, err := firstStart(ctx, cfg, "admin password"); !errors.Is(err, errInterrupted) {
 		t.Fatalf("got %v, want errInterrupted", err)
 	}
 	assertNoDatabase(t, cfg)
@@ -58,13 +58,13 @@ func TestFirstStartInterruptedBeforeCreate(t *testing.T) {
 func TestFirstStartInterruptedAfterCreate(t *testing.T) {
 	cfg := firstStartConfig(t)
 	ctx := &cancelAfter{Context: context.Background(), n: 2}
-	if _, err := firstStart(ctx, cfg, "pw"); !errors.Is(err, errInterrupted) {
+	if _, err := firstStart(ctx, cfg, "admin password"); !errors.Is(err, errInterrupted) {
 		t.Fatalf("got %v, want errInterrupted", err)
 	}
 	assertNoDatabase(t, cfg)
 
 	// The operator can simply start again.
-	st, err := firstStart(context.Background(), cfg, "pw")
+	st, err := firstStart(context.Background(), cfg, "admin password")
 	if err != nil {
 		t.Fatalf("first start after an interruption: %v", err)
 	}

@@ -147,34 +147,49 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+// What an attempt is made on, for the limiter: a success clears only the
+// failures of the same target. Sign-ins use accountTarget.
+const (
+	targetPIN           = "setup PIN"
+	targetAdminPassword = "admin password"
+)
+
+// accountTarget is the limiter target of a sign-in under name, existing or
+// not. Names match whatever their case, and a longer name than allowed
+// cannot exist, so it is cut rather than kept in memory.
+func accountTarget(name string) string {
+	return "account " + store.NameKey(truncate(name, maxUsernameLen))
+}
+
 // beginAttempt reserves a credential check for the client's IP address,
 // or answers 429 and returns false. Handlers call it before looking at the
-// credential, so that a locked-out client learns nothing, not even whether
+// credential, so that a refused client learns nothing, not even whether
 // its guess was right, and settle the attempt afterwards with authFailed
 // or Attempt.Succeed (deferring Attempt.Cancel for every other outcome).
 //
-// The reservation counts against the limit while the check runs, so
+// The reservation counts against the limits while the check runs, so
 // parallel requests cannot get more guesses evaluated than allowed: those
-// beyond the limit are refused with "busy" until the running ones finish.
-func (s *Server) beginAttempt(w http.ResponseWriter, r *http.Request) (*auth.Attempt, bool) {
-	ip := clientIP(r)
-	a, wait, ok := s.limiter.Begin(ip)
-	if ok {
+// beyond a limit are refused with "busy" until the running ones finish.
+// Handlers therefore read the whole request body first: a client that is
+// slow to send it, or never does, must not hold a reservation, since a few
+// of them would be enough to keep everyone else out.
+func (s *Server) beginAttempt(w http.ResponseWriter, r *http.Request, target string) (*auth.Attempt, bool) {
+	a, wait, why := s.limiter.Begin(clientIP(r), target)
+	e := apiError{RetryAfter: int(math.Ceil(wait.Seconds()))}
+	switch why {
+	case auth.Allowed:
 		return a, true
+	case auth.Locked:
+		e.Code = "locked"
+		e.Error = fmt.Sprintf("Too many failed attempts. Try again in %s.", humanDuration(wait))
+	case auth.ServerLimited:
+		e.Code = "server_limited"
+		e.Error = fmt.Sprintf("Too many failed attempts on this server. Try again in %s.", humanDuration(wait))
+	default:
+		e.Code = "busy"
+		e.Error = "Too many attempts at once. Wait for the previous ones, then try again."
 	}
-	if locked, _ := s.limiter.Locked(ip); locked {
-		writeJSON(w, http.StatusTooManyRequests, apiError{
-			Error:      fmt.Sprintf("Too many failed attempts. Try again in %s.", humanDuration(wait)),
-			Code:       "locked",
-			RetryAfter: int(math.Ceil(wait.Seconds())),
-		})
-	} else {
-		writeJSON(w, http.StatusTooManyRequests, apiError{
-			Error:      "Too many attempts at once. Wait for the previous ones, then try again.",
-			Code:       "busy",
-			RetryAfter: int(math.Ceil(wait.Seconds())),
-		})
-	}
+	writeJSON(w, http.StatusTooManyRequests, e)
 	return nil, false
 }
 
@@ -184,15 +199,19 @@ func (s *Server) beginAttempt(w http.ResponseWriter, r *http.Request) (*auth.Att
 // attempt. The response says how many attempts remain before a lockout.
 func (s *Server) authFailed(w http.ResponseWriter, r *http.Request, a *auth.Attempt, what, msg string) {
 	ip := clientIP(r)
-	locked, remaining := a.Fail()
+	f := a.Fail()
 	text := fmt.Sprintf("Failed sign-in attempt from %s: wrong %s.", ip, what)
-	if locked {
+	if f.Locked {
 		text += fmt.Sprintf(" %s is locked out for %s.", ip, humanDuration(s.cfg.LockoutDuration))
 	}
-	s.log.Printf("[auth] failed %s from %s (locked=%v)", what, ip, locked)
+	if f.ServerLimited {
+		text += fmt.Sprintf(" Too many failed attempts on this server: all sign-ins are paused for up to %s.", humanDuration(auth.ServerRefill))
+		s.log.Printf("[auth] server-wide limit of %d failed attempts reached", s.cfg.MaxServerFailures)
+	}
+	s.log.Printf("[auth] failed %s from %s (locked=%v)", what, ip, f.Locked)
 	s.systemMessage(r.Context(), text)
 
-	if locked {
+	if f.Locked {
 		writeJSON(w, http.StatusTooManyRequests, apiError{
 			Error:      fmt.Sprintf("Too many failed attempts. Try again in %s.", humanDuration(s.cfg.LockoutDuration)),
 			Code:       "locked",
@@ -200,31 +219,42 @@ func (s *Server) authFailed(w http.ResponseWriter, r *http.Request, a *auth.Atte
 		})
 		return
 	}
-	writeJSON(w, http.StatusUnauthorized, apiError{Error: msg, Code: "invalid", Remaining: &remaining})
+	writeJSON(w, http.StatusUnauthorized, apiError{Error: msg, Code: "invalid", Remaining: &f.Remaining})
+}
+
+// setupDoneError refuses a setup PIN because the admin account exists.
+func setupDoneError(w http.ResponseWriter) {
+	writeError(w, http.StatusConflict, "setup_done", "Setup is already complete. Sign in with your authenticator code.")
 }
 
 // POST /api/setup/pin {pin} — first-time setup, step 1: unlock with the PIN
 // printed in the console and receive the QR code of the admin account.
 func (s *Server) handleSetupPIN(w http.ResponseWriter, r *http.Request) {
 	if s.setupDone() {
-		writeError(w, http.StatusConflict, "setup_done", "Setup is already complete. Sign in with your authenticator code.")
+		setupDoneError(w)
 		return
 	}
 	ip := clientIP(r)
-	attempt, ok := s.beginAttempt(w, r)
-	if !ok {
-		return
-	}
-	defer attempt.Cancel() // no-op once the attempt is settled
 	var req struct {
 		PIN string `json:"pin"`
 	}
 	if !readJSON(w, r, &req) {
 		return
 	}
+	// Setup may have been completed while the body was being sent; the PIN
+	// is then empty and must not be compared with anything.
 	s.mu.Lock()
-	pin := s.pin
+	pin, done := s.pin, s.setupComplete
 	s.mu.Unlock()
+	if done || pin == "" {
+		setupDoneError(w)
+		return
+	}
+	attempt, ok := s.beginAttempt(w, r, targetPIN)
+	if !ok {
+		return
+	}
+	defer attempt.Cancel() // no-op once the attempt is settled
 	// Constant-time comparison; PINs are case-insensitive for convenience.
 	if !crypto.EqualFold(strings.TrimSpace(req.PIN), pin) {
 		s.authFailed(w, r, attempt, "setup PIN", "That PIN is not correct. Check the server console.")
@@ -301,11 +331,6 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := clientIP(r)
-	attempt, ok := s.beginAttempt(w, r)
-	if !ok {
-		return
-	}
-	defer attempt.Cancel() // no-op once the attempt is settled
 	var req struct {
 		Username string `json:"username"`
 		Code     string `json:"code"`
@@ -314,6 +339,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := strings.Join(strings.Fields(req.Username), " ")
+	attempt, ok := s.beginAttempt(w, r, accountTarget(name))
+	if !ok {
+		return
+	}
+	defer attempt.Cancel() // no-op once the attempt is settled
 	now := s.now()
 	user, err := s.store.UserByName(r.Context(), name)
 	if err != nil && !errors.Is(err, store.ErrNoUser) {

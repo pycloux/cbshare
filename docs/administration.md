@@ -20,7 +20,7 @@ Each person who uses cbshare has their own account and QR code. Open **Admin too
 
 ![Users](images/admin-users.png){ width="640" }
 
-cbshare allows 10 accounts by default, the admin included; change it with [`max_users`](configuration.md#users). Usernames are up to 32 characters, unique whatever their letter case (`Anna` and `anna` are the same name), and `admin` and `cbshare` are reserved. A username cannot be changed: to rename someone, delete the account and add a new one.
+cbshare allows 30 accounts by default, the admin included; change it with [`max_users`](configuration.md#users). Usernames are up to 32 characters, unique whatever their letter case (`Anna` and `anna` are the same name), and `admin` and `cbshare` are reserved. A username cannot be changed: to rename someone, delete the account and add a new one.
 
 ### Add a user
 

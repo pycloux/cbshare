@@ -60,7 +60,7 @@ def read_qr(page) -> str:
 def test_add_a_user_and_sign_in(ready, client):
     admin = unlocked_admin_page(client(), ready.url, ready.accounts)
     open_users(admin)
-    expect(admin.locator("#users-count")).to_contain_text("1 of 10 users")
+    expect(admin.locator("#users-count")).to_contain_text("1 of 30 users")
     add_user_in_ui(admin, "  Bob   Smith ")
 
     dlg = admin.locator("#dlg-user-qr")
@@ -79,7 +79,7 @@ def test_add_a_user_and_sign_in(ready, client):
 
     row = user_row(admin, "Bob Smith")
     expect(row.locator(".user-status")).to_contain_text("Waiting for first sign-in, until")
-    expect(admin.locator("#users-count")).to_contain_text("2 of 10 users")
+    expect(admin.locator("#users-count")).to_contain_text("2 of 30 users")
     expect(admin.locator(SYSTEM_MESSAGES, has_text="The admin added Bob Smith.")).to_be_visible()
     ready.server.wait_for(r'\[users\] "admin" created user "Bob Smith"')
 

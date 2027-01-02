@@ -15,9 +15,9 @@ func TestDefaultsAreValid(t *testing.T) {
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if c.Port != 8443 || c.MaxMessages != 20 || c.MaxFileSizeMB != 20 || c.Mode != ModeSSE ||
-		c.PollInterval != 3*time.Second || c.MaxFailedAttempts != 5 || c.MaxServerFailures != 10 || c.MaxSystemMessages != 20 ||
-		c.LockoutDuration != 5*time.Minute || c.SessionTimeout != 30*time.Minute || c.PINLength != 6 {
+	if c.Port != 8443 || c.MaxMessages != 40 || c.MaxFileSizeMB != 20 || c.Mode != ModeSSE ||
+		c.PollInterval != 3*time.Second || c.MaxFailedAttempts != 5 || c.MaxServerFailures != 10 || c.MaxSystemMessages != 40 ||
+		c.LockoutDuration != 5*time.Minute || c.SessionTimeout != 6*time.Hour || c.PINLength != 8 {
 		t.Fatalf("unexpected defaults: %+v", c)
 	}
 }
@@ -122,8 +122,8 @@ func TestDetectLANIP(t *testing.T) {
 }
 
 func TestMaxUsers(t *testing.T) {
-	if Default().MaxUsers != 10 {
-		t.Fatalf("default max_users = %d, want 10", Default().MaxUsers)
+	if Default().MaxUsers != 30 {
+		t.Fatalf("default max_users = %d, want 30", Default().MaxUsers)
 	}
 	p := writeFile(t, "max_users: 4\n")
 	cfg, _, err := Parse([]string{"--config", p}, io.Discard)
@@ -145,7 +145,7 @@ func TestMaxUsers(t *testing.T) {
 			t.Errorf("--max-users %s: %v", ok, err)
 		}
 	}
-	if !strings.Contains(Default().Describe(), "max users           10") {
+	if !strings.Contains(Default().Describe(), "max users           30") {
 		t.Error("Describe does not show max users")
 	}
 }

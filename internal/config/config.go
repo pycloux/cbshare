@@ -77,17 +77,17 @@ func Default() Config {
 		Port:              8443,
 		Bind:              "",
 		Database:          "cbshare.db",
-		MaxMessages:       20,
-		MaxSystemMessages: 20,
+		MaxMessages:       40,
+		MaxSystemMessages: 40,
 		MaxFileSizeMB:     20,
-		MaxUsers:          10,
+		MaxUsers:          30,
 		Mode:              ModeSSE,
 		PollInterval:      3 * time.Second,
 		MaxFailedAttempts: 5,
 		LockoutDuration:   5 * time.Minute,
 		MaxServerFailures: 10,
-		SessionTimeout:    30 * time.Minute,
-		PINLength:         6,
+		SessionTimeout:    360 * time.Minute,
+		PINLength:         8,
 	}
 }
 

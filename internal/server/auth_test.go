@@ -97,7 +97,7 @@ func TestLoginAndLogout(t *testing.T) {
 	}
 	r = c.expect(c.do("GET", "/api/state", nil), 200)
 	if r.body["authenticated"] != true || r.body["username"] != "admin" || r.body["isAdminUser"] != true ||
-		r.body["admin"] != false || r.body["userId"] == nil || r.body["maxUsers"] != float64(10) {
+		r.body["admin"] != false || r.body["userId"] == nil || r.body["maxUsers"] != float64(30) {
 		t.Fatalf("state: %v", r.body)
 	}
 	// The username is matched whatever its case and spacing.

@@ -15,12 +15,12 @@ database: cbshare.db
 # tls_key: /path/to/key.pem
 
 # Chat
-max_messages: 20           # text and file messages; older ones (and their files) are purged
-max_system_messages: 20    # failed sign-in alerts and other notices, counted apart
+max_messages: 40           # text and file messages; older ones (and their files) are purged
+max_system_messages: 40    # failed sign-in alerts and other notices, counted apart
 max_file_size_mb: 20
 
 # Users
-max_users: 10              # user accounts, the admin included (1 to 100)
+max_users: 30              # user accounts, the admin included (1 to 100)
 
 # Real-time updates: "sse" (Server-Sent Events) or "polling"
 mode: sse
@@ -30,5 +30,5 @@ poll_interval: 3s          # used in polling mode only
 max_failed_attempts: 5     # per IP, before a lockout
 lockout_duration: 5m
 max_server_failures: 10    # from all IPs together, before only 1 more per minute
-session_timeout: 30m       # inactivity timeout
-pin_length: 6              # setup PIN length
+session_timeout: 360m      # inactivity timeout
+pin_length: 8              # setup PIN length

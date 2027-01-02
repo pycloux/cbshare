@@ -45,6 +45,7 @@ nav:
       - Configuration: configuration.md
       - Security model: security.md
       - Troubleshooting: troubleshooting.md
+      - Implementation: implementation.md
 
 markdown_extensions:
   - admonition

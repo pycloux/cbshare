@@ -25,9 +25,9 @@ def test_first_start_creates_the_database(make_server):
     assert "Database cbshare.db created." in out or f"Database {srv.db} created." in out
     assert "DATABASE KEY" in out and srv.key and KEY_FORMAT.match(srv.key), out
     assert f"Restart with:  cbshare --key {srv.key}" in out
-    for line in ("port ", "max messages        20", "max file size       20 MB", "update mode         sse",
-                 "system messages     20", "failed attempts     5 before a 5m0s lockout",
-                 "server-wide limit   10 failed attempts, then 1 per minute", "session timeout     30m0s"):
+    for line in ("port ", "max messages        40", "max file size       20 MB", "update mode         sse",
+                 "system messages     40", "max users           30", "failed attempts     5 before a 5m0s lockout",
+                 "server-wide limit   10 failed attempts, then 1 per minute", "session timeout     6h0m0s"):
         assert line in out, f"missing {line!r} in the configuration"
     assert "Generated a new self-signed TLS certificate." in out
     assert srv.fingerprint, "fingerprint not printed"
@@ -36,7 +36,7 @@ def test_first_start_creates_the_database(make_server):
     assert host and int(host.group(2)) == srv.port
     assert not ipaddress.ip_address(host.group(1)).is_loopback, "the address shown must be the LAN address"
 
-    assert srv.pin and len(srv.pin) == 6 and set(srv.pin) <= PIN_ALPHABET, srv.pin
+    assert srv.pin and len(srv.pin) == 8 and set(srv.pin) <= PIN_ALPHABET, srv.pin
     assert srv.db.exists()
 
 
@@ -217,7 +217,7 @@ def test_help_and_version(make_server):
     res = srv.run("--help")
     assert res.returncode == 0
     for text in ("First start:  cbshare --password", "Restart:      cbshare --key", "-max-messages",
-                 "number of text and file messages kept in the chat (default 20)", "-mode"):
+                 "number of text and file messages kept in the chat (default 40)", "-mode"):
         assert text in res.stderr, text
     res = srv.run("--version")
     assert res.returncode == 0 and re.fullmatch(r"cbshare \S+\n", res.stdout)

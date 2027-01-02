@@ -17,9 +17,9 @@ def user_messages(api) -> list[str]:
 
 
 @pytest.mark.case("RET-01")
-@pytest.mark.parametrize("limit", [5, 20])
+@pytest.mark.parametrize("limit", [5, 40])
 def test_only_the_latest_messages_are_kept(make_ready, client, limit):
-    extra = ("--max-messages", str(limit)) if limit != 20 else ()  # 20 is the default
+    extra = ("--max-messages", str(limit)) if limit != 40 else ()  # 40 is the default
     r = make_ready(*extra)
     api = r.api().login(r.accounts, "script")
     page = sign_in(client(), r.url, r.accounts, "watcher")

@@ -40,7 +40,7 @@ func TestCreateUserAndFirstSignIn(t *testing.T) {
 
 	r := admin.expect(admin.do("GET", "/api/admin/users", nil), 200)
 	users := r.body["users"].([]any)
-	if len(users) != 2 || r.body["count"] != float64(2) || r.body["max"] != float64(10) {
+	if len(users) != 2 || r.body["count"] != float64(2) || r.body["max"] != float64(30) {
 		t.Fatalf("list: %v", r.body)
 	}
 	if first := users[0].(map[string]any); first["name"] != "admin" || first["admin"] != true {

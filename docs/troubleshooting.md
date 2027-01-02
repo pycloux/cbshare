@@ -78,7 +78,7 @@ If it says **Reconnecting**, the server is unreachable or was restarted. After a
 
 ## "Your session has ended"
 
-Sessions end after 30 minutes without activity, when the browser is closed, when the server restarts, or when the admin gives you a new QR code, revokes your access or removes your account. Sign in again with a current code.
+Sessions end after 6 hours without activity, when the browser is closed, when the server restarts, or when the admin gives you a new QR code, revokes your access or removes your account. Sign in again with a current code.
 
 ## Uploading fails
 

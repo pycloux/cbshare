@@ -14,7 +14,7 @@ You are signed out when you:
 
 - choose **Sign out**;
 - close the browser (sessions are not remembered);
-- stay inactive for 30 minutes;
+- stay inactive for 6 hours;
 - or when the server restarts, or the admin gives you a new QR code, revokes your access or removes your account.
 
 When that happens, the sign-in screen tells you why:
@@ -75,7 +75,7 @@ Messages you sent have **Edit** and **Delete** buttons.
 
 ## How long messages are kept
 
-The chat keeps the latest 20 messages. When a new one arrives, the oldest is deleted together with its file. System messages are counted separately: the latest 20 are kept, and they never replace yours. Both numbers are [configurable](configuration.md#retention-and-limits).
+The chat keeps the latest 40 messages. When a new one arrives, the oldest is deleted together with its file. System messages are counted separately: the latest 40 are kept, and they never replace yours. Both numbers are [configurable](configuration.md#retention-and-limits).
 
 ## Failed sign-ins
 

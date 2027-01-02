@@ -15,17 +15,17 @@ cbshare --key <key> --config cbshare.yaml --port 9443
 | `--db` | `database` | `cbshare.db` | Path of the encrypted database. |
 | `--tls-cert` | `tls_cert` | | Your own certificate (PEM). Requires `--tls-key`. |
 | `--tls-key` | `tls_key` | | Private key for `--tls-cert` (PEM). |
-| `--max-messages` | `max_messages` | `20` | Text and file messages kept in the chat. |
-| `--max-system-messages` | `max_system_messages` | `20` | System messages kept in the chat. |
+| `--max-messages` | `max_messages` | `40` | Text and file messages kept in the chat. |
+| `--max-system-messages` | `max_system_messages` | `40` | System messages kept in the chat. |
 | `--max-file-size` | `max_file_size_mb` | `20` | Maximum file size, in MB. |
-| `--max-users` | `max_users` | `10` | User accounts, the admin included (1 to 100). |
+| `--max-users` | `max_users` | `30` | User accounts, the admin included (1 to 100). |
 | `--mode` | `mode` | `sse` | `sse` for live updates, `polling` as a fallback. |
 | `--poll-interval` | `poll_interval` | `3s` | How often browsers check for news in polling mode. |
 | `--max-attempts` | `max_failed_attempts` | `5` | Failed attempts before an IP address is locked out. |
 | `--lockout` | `lockout_duration` | `5m` | How long a lockout lasts. |
 | `--max-server-failures` | `max_server_failures` | `10` | Failed attempts from all IP addresses together before sign-ins are limited for everyone. |
-| `--session-timeout` | `session_timeout` | `30m` | Sign-out after this much inactivity. |
-| `--pin-length` | `pin_length` | `6` | Length of the setup PIN (4 to 32). |
+| `--session-timeout` | `session_timeout` | `6h` | Sign-out after this much inactivity. |
+| `--pin-length` | `pin_length` | `8` | Length of the setup PIN (4 to 32). |
 
 Durations use Go's format: `500ms`, `3s`, `5m`, `1h30m`.
 
@@ -51,11 +51,11 @@ database: /var/lib/cbshare/cbshare.db
 # tls_cert: /etc/cbshare/cert.pem
 # tls_key: /etc/cbshare/key.pem
 
-max_messages: 20
-max_system_messages: 20
+max_messages: 40
+max_system_messages: 40
 max_file_size_mb: 20
 
-max_users: 10
+max_users: 30
 
 mode: sse
 poll_interval: 3s
@@ -63,8 +63,8 @@ poll_interval: 3s
 max_failed_attempts: 5
 lockout_duration: 5m
 max_server_failures: 10
-session_timeout: 30m
-pin_length: 6
+session_timeout: 360m
+pin_length: 8
 ```
 
 The full example is in [`cbshare.example.yaml`](https://github.com/pycloux/cbshare/blob/main/cbshare.example.yaml).

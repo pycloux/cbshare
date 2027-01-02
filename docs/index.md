@@ -16,9 +16,9 @@ It replaces the usual workarounds, like emailing yourself a command or sending a
 
 - **One executable, no installation.** The same `cbshare` binary runs on Windows and Linux. Start it on any machine of the LAN; it becomes the server.
 - **Encrypted on the wire and on disk.** Browsers connect over HTTPS. Messages and files are stored in an encrypted SQLite database that cannot be read without the key printed at first start.
-- **A personal authenticator code for each user.** The admin adds each person (up to 10 by default) and gives them their own QR code. They sign in with their username and the current 6-digit code from an authenticator app. No passwords to remember.
+- **A personal authenticator code for each user.** The admin can have up to 30 accounts by default, including their own, and gives each person their own QR code. They sign in with their username and the current 6-digit code from an authenticator app. No passwords to remember.
 - **A group chat.** Everyone sees the same conversation, updated live. You can edit or delete what you posted; an admin can moderate everything.
-- **Short memory.** Only the latest 20 messages are kept. Older messages and their files are deleted automatically.
+- **Short memory.** Only the latest 40 messages are kept. Older messages and their files are deleted automatically.
 
 ## Next steps
 

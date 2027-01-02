@@ -17,7 +17,6 @@ import (
 	"strings"
 
 	_ "github.com/ncruces/go-sqlite3/driver"       // database/sql driver "sqlite3"
-	_ "github.com/ncruces/go-sqlite3/embed"        // embedded SQLite build
 	_ "github.com/ncruces/go-sqlite3/vfs/adiantum" // encrypting VFS
 )
 

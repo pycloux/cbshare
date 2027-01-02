@@ -8,6 +8,8 @@ One single executable compatible with Windows, Linux x64 and ARM.
 
 It replaces the usual workarounds, like emailing yourself a command or sending a password through a messaging app, with something that stays on your network and is encrypted end to end on the way.
 
+![image](docs/images/cbshare.png)
+
 For installation, setup, usage, administration, configuration and security, see the [user documentation](https://pycloux.github.io/cbshare/).
 
 ## Development
